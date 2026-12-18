@@ -52,6 +52,7 @@ struct Row {
     hay: String,
 }
 
+#[derive(Debug)]
 enum Dialog {
     Save { hid: u64, folder: u64, name: String, new_folder: String },
     RenameSaved { id: u64, name: String },
@@ -123,6 +124,8 @@ pub struct Window {
     lost_focus_at: Option<Instant>,
     first_run: bool,
     scroll_bottom: bool,
+    /// Tests: the Settings page is scrolled to this offset.
+    scroll_y: Option<f32>,
     timing: Option<PathBuf>,
     timing_done: bool,
     /// Rectangles of the rows drawn last frame (the click tests aim at them).
@@ -182,6 +185,7 @@ impl Window {
             lost_focus_at: None,
             first_run,
             scroll_bottom: false,
+            scroll_y: None,
             timing: if config::is_test_instance() { std::env::var_os("COPYRA_TIMING").map(PathBuf::from) } else { None },
             timing_done: false,
             drawn: Vec::new(),
@@ -195,6 +199,9 @@ impl Window {
             if test_env("COPYRA_VIEW").as_deref() == Some("settings") {
                 w.view = View::Settings;
                 w.scroll_bottom = test_env("COPYRA_SCROLL").as_deref() == Some("bottom");
+                if test_env("COPYRA_SCROLL").as_deref() == Some("middle") {
+                    w.scroll_y = Some(480.0);
+                }
             }
             if test_env("COPYRA_TAB").as_deref() == Some("saved") {
                 w.tab = Tab::Saved;
@@ -209,6 +216,7 @@ impl Window {
                 Some("save") => w.dialog = w.store.items.iter().find(|e| e.kind == Kind::Text).map(|e| Dialog::Save { hid: e.id, folder: w.store.folders.first().map(|f| f.id).unwrap_or(0), name: String::new(), new_folder: String::new() }),
                 Some("folder_delete") => w.dialog = w.store.folders.get(1).map(|f| Dialog::DeleteFolder { id: f.id, name: f.name.clone(), n: w.store.saved.iter().filter(|e| e.folder == f.id).count() }),
                 Some("clear") => w.dialog = Some(Dialog::Clear { n: w.store.items.len() }),
+                Some("limit") => w.dialog = Some(Dialog::Limit { n: 9, max_items: 50, max_age: 0 }),
                 _ => {}
             }
             w.dstate = DState { hotkey: "Win+V".into(), via_hook: cfg!(windows), count: w.store.items.len(), bytes: 3_400_000, ..Default::default() };
@@ -457,6 +465,7 @@ fn stop_daemon() {
 /// A square icon button in a given rect, with a hover fill and a tooltip.
 fn icon_btn(ui: &mut Ui, rect: Rect, id: Id, ic: Icon, tip: &str, active: bool, p: &Pal) -> egui::Response {
     let resp = ui.interact(rect, id, Sense::click());
+    reg!(rect, "icon:{tip}");
     let t = theme::fade(ui, id.with("hover"), resp.hovered());
     ui.painter().rect_filled(rect, theme::R_CONTROL, theme::alpha(p.raised, (t * 255.0) as u8));
     let col = if active { p.accent } else { theme::mix(p.muted, p.text, t) };
@@ -726,6 +735,8 @@ impl Window {
             self.rebuild_vis();
         }
         // Tabs.
+        reg!(Rect::from_center_size(pos2(tabs_r.left() + tabs_r.width() * 0.25, tabs_r.center().y), vec2(20.0, 20.0)), "tab:history");
+        reg!(Rect::from_center_size(pos2(tabs_r.left() + tabs_r.width() * 0.75, tabs_r.center().y), vec2(20.0, 20.0)), "tab:saved");
         let mut tabs_ui = ui.new_child(egui::UiBuilder::new().id_salt("tabs").max_rect(tabs_r));
         if let Some(i) = theme::segmented(&mut tabs_ui, &segs, if self.tab == Tab::History { 0 } else { 1 }, p) {
             self.tab = if i == 0 { Tab::History } else { Tab::Saved };
@@ -781,6 +792,7 @@ impl Window {
             ui.painter().text(pos2(band.left() + 12.0, band.center().y), Align2::LEFT_CENTER, t.paused_banner, theme::medium(12.5), p.warning);
             let btn = Rect::from_min_size(pos2(band.right() - 88.0, band.top() + 3.0), vec2(80.0, 24.0));
             let r = ui.interact(btn, Id::unique("band-resume"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+            reg!(btn, "band-resume");
             ui.painter().text(btn.center(), Align2::CENTER_CENTER, t.resume_btn, theme::medium(12.5), p.text);
             if r.clicked() {
                 self.act("resume".into());
@@ -823,7 +835,9 @@ impl Window {
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     let mut auto = self.autostart;
-                    if theme::switch(ui, &mut auto, p).changed() {
+                    let sw = theme::switch(ui, &mut auto, p);
+                    reg!(sw.rect, "switch:first-run");
+                    if sw.changed() {
                         self.set_autostart(auto);
                     }
                     ui.label(RichText::new(if cfg!(windows) { t.autostart } else { t.autostart_os }).font(theme::reg(13.0)).color(p.text2));
@@ -874,6 +888,7 @@ impl Window {
             let id = Id::unique(("folder", fid.unwrap_or(0)));
             let hovered = ui.rect_contains_pointer(rect);
             let resp = ui.interact(rect, id, Sense::click());
+            reg!(rect, "folder:{}", fid.unwrap_or(0));
             let on = self.folder == fid;
             let k = theme::fade(ui, id.with("hover"), hovered);
             let fill = if on { p.raised } else { theme::alpha(p.raised, (k * 150.0) as u8) };
@@ -904,6 +919,7 @@ impl Window {
         let mut nb_ui = ui.new_child(egui::UiBuilder::new().id_salt("new-folder").max_rect(nb).layout(Layout::left_to_right(Align::Center)));
         let w = nb.width();
         let (rect, _) = nb_ui.allocate_exact_size(vec2(w, 32.0), Sense::hover());
+        reg!(rect, "btn:{}", t.new_folder);
         if theme::button_at(&mut nb_ui, rect, Id::unique("new-folder-btn"), t.new_folder, Btn::Secondary, p).clicked() {
             self.dialog = Some(Dialog::NewFolder { name: String::new() });
         }
@@ -1001,6 +1017,7 @@ impl Window {
         ui.painter().galley(pos2(c.x - g.size().x / 2.0, c.y + 20.0), g.clone(), p.muted);
         if resume {
             let r = Rect::from_center_size(pos2(c.x, c.y + 24.0 + g.size().y + 22.0), vec2(120.0, 32.0));
+            reg!(r, "empty-resume");
             if theme::button_at(ui, r, Id::unique("empty-resume"), t.resume_btn, Btn::Primary, p).clicked() {
                 self.act("resume".into());
                 if self.demo {
@@ -1154,6 +1171,7 @@ fn folder_picker(ui: &mut Ui, folders: &[(u64, String)], selected: &mut u64, p: 
     for (id, name) in folders {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 30.0), Sense::hover());
         let resp = ui.interact(rect, Id::unique(("pick", *id)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        reg!(rect, "pick:{id}");
         let on = *selected == *id;
         if on || resp.hovered() {
             ui.painter().rect_filled(rect, 8.0, if on { p.raised } else { theme::alpha(p.raised, 120) });
@@ -1195,7 +1213,9 @@ fn switch_row(ui: &mut Ui, p: &Pal, title: &str, hint: &str, value: &mut bool) -
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            changed = theme::switch(ui, value, p).changed();
+            let sw = theme::switch(ui, value, p);
+            reg!(sw.rect, "switch:{title}");
+            changed = sw.changed();
         });
     });
     ui.add_space(8.0);
@@ -1218,13 +1238,18 @@ fn combo_row<T: PartialEq + Copy>(ui: &mut Ui, p: &Pal, title: &str, hint: &str,
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let label = options.iter().find(|o| o.0 == current).map(|o| o.1.as_str()).unwrap_or("");
-            widgets::combo(id, label, width).show_ui(ui, |ui| {
-                for (v, name) in options {
-                    if ui.selectable_label(*v == current, RichText::new(name).font(theme::reg(13.5))).clicked() {
+            let shown = widgets::combo(id, label, width).show_ui(ui, |ui| {
+                for (i, (v, name)) in options.iter().enumerate() {
+                    let r = ui.selectable_label(*v == current, RichText::new(name).font(theme::reg(13.5)));
+                    reg!(r.rect, "opt:{id}:{i}");
+                    let _ = i;
+                    if r.clicked() {
                         picked = Some(*v);
                     }
                 }
             });
+            reg!(shown.response.rect, "combo:{id}");
+            let _ = &shown;
         });
     });
     ui.add_space(8.0);
@@ -1253,7 +1278,10 @@ impl Window {
         let body = Rect::from_min_max(pos2(outer.left() + 20.0, back.bottom() + 8.0), pos2(outer.right() - 14.0, outer.bottom() - 10.0));
         let mut body_ui = ui.new_child(egui::UiBuilder::new().id_salt("settings-body").max_rect(body));
         body_ui.set_clip_rect(body);
-        let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if let Some(y) = self.scroll_y {
+            scroll = scroll.vertical_scroll_offset(y);
+        }
         let to_bottom = self.scroll_bottom && self.frames < 30;
         scroll.show(&mut body_ui, |ui| {
             ui.set_width(body.width() - 14.0);
@@ -1328,7 +1356,11 @@ impl Window {
                             }
                             if widgets::btn(ui, u.check_now, Btn::Secondary, p).clicked() {
                                 let c = ctx.clone();
-                                self.updater.check(move || c.request_repaint());
+                                if self.demo {
+                                    self.sent.push("update_check".into());
+                                } else {
+                                    self.updater.check(move || c.request_repaint());
+                                }
                             }
                         });
                     });
@@ -1671,7 +1703,8 @@ mod tests {
     use super::*;
 
     fn window() -> (Window, egui::Context) {
-        let dir = std::env::temp_dir().join(format!("copyra-window-test-{}", std::process::id()));
+        static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let dir = std::env::temp_dir().join(format!("copyra-window-test-{}-{}", std::process::id(), N.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::create_dir_all(&dir);
         let ctx = egui::Context::default();
@@ -1692,6 +1725,7 @@ mod tests {
                 }
             }
         }
+        widgets::clear_hits();
         let mut out = ctx.run_ui(input, |ui| w.draw(ui));
         out.textures_delta.clear();
     }
@@ -1795,5 +1829,270 @@ mod tests {
         // A Cyrillic layout reports a different logical key but the same physical one.
         run(&mut w, egui::Event::Key { key: Key::Q, physical_key: Some(Key::S), pressed: true, repeat: false, modifiers: Modifiers::CTRL });
         assert!(matches!(w.dialog, Some(Dialog::Save { .. })));
+    }
+
+    // ───────────── every other button ─────────────
+
+    type Snap = Vec<(&'static str, String)>;
+
+    fn snap(w: &Window) -> Snap {
+        vec![
+            ("view", format!("{:?}", w.view)),
+            ("tab", format!("{:?}", w.tab)),
+            ("folder", format!("{:?}", w.folder)),
+            ("dialog", format!("{:?}", w.dialog)),
+            ("sent", format!("{:?}", w.sent)),
+            ("max_items", w.cfg.max_items.to_string()),
+            ("max_age", w.cfg.max_age_days.to_string()),
+            ("images", w.cfg.record_images.to_string()),
+            ("updates", w.cfg.check_updates.to_string()),
+            ("autostart", w.autostart.to_string()),
+            ("theme", format!("{:?}", w.cfg.theme)),
+            ("lang", format!("{:?}", w.lang)),
+            ("language", format!("{:?}", w.cfg.language)),
+            ("first_run", w.first_run.to_string()),
+            ("first_run_done", w.cfg.first_run_done.to_string()),
+            ("recording", w.recording.to_string()),
+            ("paused", w.cfg.paused_until.to_string()),
+            ("hotkey", w.cfg.hotkey.clone()),
+            ("hk_msg", format!("{:?}", w.hk_msg)),
+            ("query", w.query.clone()),
+        ]
+    }
+
+    fn changed(a: &Snap, b: &Snap) -> Vec<&'static str> {
+        a.iter().zip(b).filter(|(x, y)| x.1 != y.1).map(|(x, _)| x.0).collect()
+    }
+
+    /// Clicks the first control of this name, or the one for which `pick` holds; returns what changed.
+    fn press(w: &mut Window, ctx: &egui::Context, name: &str) -> Vec<&'static str> {
+        // A dialog needs a couple of frames to find its size and place.
+        for _ in 0..3 {
+            frame(w, ctx, None, false);
+        }
+        let rect = *widgets::hits(name).first().unwrap_or_else(|| panic!("no control {name:?} on screen"));
+        let before = snap(w);
+        click(w, ctx, rect.center());
+        changed(&before, &snap(w))
+    }
+
+    /// Settings: scrolls until the control is on screen.
+    fn reveal(w: &mut Window, ctx: &egui::Context, name: &str) {
+        for _ in 0..4 {
+            frame(w, ctx, None, false);
+            let r = *widgets::hits(name).first().unwrap_or_else(|| panic!("no control {name:?} on screen"));
+            if r.center().y > 80.0 && r.center().y < 500.0 {
+                return;
+            }
+            w.scroll_y = Some((w.scroll_y.unwrap_or(0.0) + r.center().y - 250.0).max(0.0));
+            frame(w, ctx, None, false);
+        }
+    }
+
+    fn settings() -> (Window, egui::Context) {
+        let (mut w, ctx) = window();
+        w.view = View::Settings;
+        (w, ctx)
+    }
+
+    #[test]
+    fn top_bar_buttons_each_do_their_own_thing() {
+        let (mut w, ctx) = window();
+        let t = w.s();
+        assert_eq!(press(&mut w, &ctx, &format!("icon:{}", t.tip_pause)), ["sent", "paused"]);
+        assert_eq!(w.sent, ["pause inf"]);
+        assert_eq!(press(&mut w, &ctx, &format!("icon:{}", t.tip_resume)), ["sent", "paused"]);
+        assert_eq!(w.sent, ["pause inf", "resume"]);
+        assert_eq!(press(&mut w, &ctx, "tab:saved"), ["tab"]);
+        assert_eq!(press(&mut w, &ctx, "tab:history"), ["tab"]);
+        assert_eq!(press(&mut w, &ctx, &format!("icon:{}", t.tip_settings)), ["view"]);
+        assert_eq!(w.view, View::Settings);
+        assert_eq!(press(&mut w, &ctx, &format!("icon:{}", t.tip_back)), ["view"]);
+        // The paused banner and the empty state both resume, and only that.
+        w.cfg.paused_until = config::PAUSE_FOREVER;
+        w.sent.clear();
+        assert_eq!(press(&mut w, &ctx, "band-resume"), ["sent", "paused"]);
+        assert_eq!(w.sent, ["resume"]);
+    }
+
+    #[test]
+    fn the_first_run_card_buttons_and_switch() {
+        let t = |w: &Window| w.s();
+        let (mut w, ctx) = window();
+        w.first_run = true;
+        let got = t(&w).got_it;
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{got}")), ["first_run", "first_run_done"]);
+        let (mut w, ctx) = window();
+        w.first_run = true;
+        let change = t(&w).change_shortcut;
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{change}")), ["view", "first_run", "first_run_done"]);
+        let (mut w, ctx) = window();
+        w.first_run = true;
+        assert_eq!(press(&mut w, &ctx, "switch:first-run"), ["autostart"]);
+        assert!(w.first_run, "the switch alone does not dismiss the card");
+    }
+
+    fn folder_rect(w: &mut Window, ctx: &egui::Context, id: u64) -> Rect {
+        frame(w, ctx, None, false);
+        widgets::hits(&format!("folder:{id}"))[0]
+    }
+
+    #[test]
+    fn folder_buttons_act_on_their_own_folder() {
+        let (mut w, ctx) = window();
+        w.tab = Tab::Saved;
+        w.rebuild_vis();
+        let ids: Vec<u64> = w.store.folders.iter().map(|f| f.id).collect();
+        assert!(ids.len() >= 3);
+        let t = w.s();
+        for &id in &ids[1..3] {
+            for (icon, want) in [(t.row_rename, "RenameFolder"), (t.row_delete, "DeleteFolder")] {
+                let row = folder_rect(&mut w, &ctx, id);
+                // Hover the row so its buttons appear, then click the one that sits inside this row.
+                frame(&mut w, &ctx, Some(row.center()), false);
+                frame(&mut w, &ctx, Some(row.center()), false);
+                let btn = widgets::hits(&format!("icon:{icon}")).into_iter().find(|r| row.contains(r.center())).unwrap_or_else(|| panic!("{icon} not shown in folder {id}"));
+                let before = snap(&w);
+                click(&mut w, &ctx, btn.center());
+                assert_eq!(changed(&before, &snap(&w)), ["dialog"], "{icon} in folder {id}");
+                let d = format!("{:?}", w.dialog);
+                assert!(d.contains(want) && d.contains(&format!("id: {id}")), "{d}");
+                // Cancel closes it and nothing else happens.
+                let cancel = format!("btn:{}", t.cancel);
+                assert_eq!(press(&mut w, &ctx, &cancel), ["dialog"]);
+                assert!(w.dialog.is_none() && w.sent.is_empty());
+            }
+        }
+        // Confirming the deletion sends exactly that folder.
+        let row = folder_rect(&mut w, &ctx, ids[2]);
+        frame(&mut w, &ctx, Some(row.center()), false);
+        frame(&mut w, &ctx, Some(row.center()), false);
+        let del = widgets::hits(&format!("icon:{}", t.row_delete)).into_iter().find(|r| row.contains(r.center())).unwrap();
+        click(&mut w, &ctx, del.center());
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.delete_btn)), ["folder_delete"].map(|_| "dialog").to_vec().into_iter().chain(["sent"]).collect::<Vec<_>>());
+        assert_eq!(w.sent, [format!("folder_delete {}", ids[2])]);
+        // "All" and a folder open their list; New folder opens its dialog.
+        w.sent.clear();
+        let row = folder_rect(&mut w, &ctx, ids[1]);
+        click(&mut w, &ctx, pos2(row.left() + 30.0, row.center().y));
+        assert_eq!(w.folder, Some(ids[1]));
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.new_folder)), ["dialog"]);
+        assert!(matches!(w.dialog, Some(Dialog::NewFolder { .. })));
+    }
+
+    #[test]
+    fn dialog_confirm_and_cancel_buttons() {
+        let (mut w, ctx) = window();
+        let t = w.s();
+        let hid = w.store.items.iter().find(|e| e.kind == Kind::Text).unwrap().id;
+        let f2 = w.store.folders[1].id;
+        // Save: pick the second folder, then confirm.
+        w.dialog = Some(Dialog::Save { hid, folder: w.store.folders[0].id, name: String::new(), new_folder: String::new() });
+        assert_eq!(press(&mut w, &ctx, &format!("pick:{f2}")), ["dialog"]);
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.save_btn)), ["dialog", "sent"]);
+        assert_eq!(w.sent, [format!("save {hid} {f2} ")]);
+        // Cancel sends nothing.
+        w.sent.clear();
+        w.dialog = Some(Dialog::Move { id: w.store.saved[0].id, folder: f2 });
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.cancel)), ["dialog"]);
+        assert!(w.sent.is_empty());
+        let sid = w.store.saved[0].id;
+        w.dialog = Some(Dialog::Move { id: sid, folder: f2 });
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.move_btn)), ["dialog", "sent"]);
+        assert_eq!(w.sent, [format!("move {sid} {f2}")]);
+        w.sent.clear();
+        w.dialog = Some(Dialog::DeleteSaved { id: sid });
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.delete_btn)), ["dialog", "sent"]);
+        assert_eq!(w.sent, [format!("delete s{sid}")]);
+        w.sent.clear();
+        w.dialog = Some(Dialog::Clear { n: 3 });
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.clear_btn)), ["dialog", "sent"]);
+        assert_eq!(w.sent, ["clear_history"]);
+        w.sent.clear();
+        w.dialog = Some(Dialog::Limit { n: 3, max_items: 50, max_age: 7 });
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.apply_btn)), ["dialog", "max_items", "max_age"]);
+        assert_eq!((w.cfg.max_items, w.cfg.max_age_days), (50, 7));
+        w.dialog = Some(Dialog::Limit { n: 3, max_items: 500, max_age: 0 });
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.cancel)), ["dialog"]);
+        assert_eq!(w.cfg.max_items, 50);
+    }
+
+    /// Opens a dropdown on the Settings page and picks the `index`-th option.
+    fn pick_option(w: &mut Window, ctx: &egui::Context, id: &str, index: usize) -> Vec<&'static str> {
+        reveal(w, ctx, &format!("combo:{id}"));
+        let before = snap(w);
+        let r = widgets::hits(&format!("combo:{id}"))[0];
+        click(w, ctx, r.center());
+        frame(w, ctx, None, false);
+        frame(w, ctx, None, false);
+        let o = *widgets::hits(&format!("opt:{id}:{index}")).first().unwrap_or_else(|| panic!("option {index} of {id} not shown"));
+        click(w, ctx, o.center());
+        frame(w, ctx, None, false);
+        changed(&before, &snap(w))
+    }
+
+    #[test]
+    fn settings_dropdowns_change_only_their_own_setting() {
+        let (mut w, ctx) = settings();
+        assert_eq!(pick_option(&mut w, &ctx, "language", 1), ["lang", "language"]);
+        assert_ne!(w.lang, Lang::En);
+        let (mut w, ctx) = settings();
+        let other = if w.cfg.theme == theme::ThemeMode::Light { 1 } else { 2 };
+        assert_eq!(pick_option(&mut w, &ctx, "theme", other), ["theme"]);
+        let (mut w, ctx) = settings();
+        assert_eq!(pick_option(&mut w, &ctx, "max-items", 4), ["max_items"]);
+        assert_eq!(w.cfg.max_items, 1000);
+        assert_eq!(pick_option(&mut w, &ctx, "max-age", 4), ["max_age"]);
+        assert_eq!(w.cfg.max_age_days, 90);
+        // A limit below what is stored asks first and changes nothing until it is confirmed.
+        let (mut w, ctx) = settings();
+        for i in 0..60 {
+            w.store.add(daemon::now_ms() + i, store::NewItem { kind: Kind::Text, text: format!("extra {i}"), ..Default::default() }, 1000, 0).unwrap();
+        }
+        w.rebuild_rows();
+        w.rebuild_vis();
+        assert_eq!(pick_option(&mut w, &ctx, "max-items", 0), ["dialog"]);
+        assert_eq!(w.cfg.max_items, 200);
+        let apply = format!("btn:{}", w.s().apply_btn);
+        assert_eq!(press(&mut w, &ctx, &apply), ["dialog", "max_items"]);
+        assert_eq!(w.cfg.max_items, 50);
+    }
+
+    #[test]
+    fn settings_switches_and_buttons_each_do_their_own_thing() {
+        let (mut w, ctx) = settings();
+        let t = w.s();
+        let u = nimvoro::strings(w.lang);
+        reveal(&mut w, &ctx, &format!("switch:{}", t.record_images));
+        assert_eq!(press(&mut w, &ctx, &format!("switch:{}", t.record_images)), ["images"]);
+        assert!(!w.cfg.record_images);
+        reveal(&mut w, &ctx, &format!("switch:{}", u.check_on_start));
+        assert_eq!(press(&mut w, &ctx, &format!("switch:{}", u.check_on_start)), ["updates"]);
+        reveal(&mut w, &ctx, &format!("switch:{}", t.autostart));
+        assert_eq!(press(&mut w, &ctx, &format!("switch:{}", t.autostart)), ["autostart"]);
+        reveal(&mut w, &ctx, &format!("btn:{}", t.clear_history));
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.clear_history)), ["dialog"]);
+        assert!(matches!(w.dialog, Some(Dialog::Clear { .. })));
+        w.dialog = None;
+        reveal(&mut w, &ctx, &format!("btn:{}", u.check_now));
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", u.check_now)), ["sent"]);
+        assert_eq!(w.sent, ["update_check"]);
+    }
+
+    #[test]
+    fn shortcut_change_cancel_and_reset() {
+        let (mut w, ctx) = settings();
+        let t = w.s();
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.hotkey_change)), ["sent", "recording"]);
+        assert_eq!(w.sent, ["record_on"]);
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.cancel)), ["sent", "recording"]);
+        assert_eq!(w.sent, ["record_on", "record_off"]);
+        assert!(!w.recording);
+        // Reset only exists when the shortcut is not the default.
+        assert!(widgets::hits(&format!("btn:{}", t.hotkey_reset)).is_empty());
+        w.cfg.hotkey = "Ctrl+Alt+K".into();
+        w.sent.clear();
+        assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.hotkey_reset)), ["sent", "hk_msg"]);
+        assert_eq!(w.sent, ["hotkey Win+V"]);
     }
 }

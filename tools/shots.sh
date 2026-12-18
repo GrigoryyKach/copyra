@@ -14,6 +14,7 @@ for theme in dark light; do for lang in en ru uk; do
   shot history $lang $theme
   shot settings $lang $theme COPYRA_VIEW=settings
   shot settings-bottom $lang $theme COPYRA_VIEW=settings COPYRA_SCROLL=bottom
+  shot settings-middle $lang $theme COPYRA_VIEW=settings COPYRA_SCROLL=middle
 done; done
 for combo in "dark en" "light ru" "dark uk"; do set -- $combo; theme=$1; lang=$2
   shot search $lang $theme COPYRA_QUERY=e
@@ -22,6 +23,8 @@ for combo in "dark en" "light ru" "dark uk"; do set -- $combo; theme=$1; lang=$2
   shot first-run $lang $theme COPYRA_FIRST_RUN=1
   shot empty $lang $theme COPYRA_EMPTY=1
   shot paused $lang $theme COPYRA_PAUSED=1
+  shot limit-dialog $lang $theme COPYRA_VIEW=settings COPYRA_SCROLL=middle COPYRA_DIALOG=limit
+  shot clear-dialog $lang $theme COPYRA_VIEW=settings COPYRA_SCROLL=middle COPYRA_DIALOG=clear
   shot folder-delete $lang $theme COPYRA_TAB=saved COPYRA_DIALOG=folder_delete
 done
 rm -rf "$TMP"

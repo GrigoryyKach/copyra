@@ -1,6 +1,14 @@
 //! The window process (`--window`): the history, the saved folders and the settings. This file holds what the
 //! parts share: the accent, the theme and language set-up, the screenshot driver and the daemon requests.
 
+/// Records where a control was drawn, under a name, so the click tests can find it. Compiled only for tests.
+macro_rules! reg {
+    ($rect:expr, $($fmt:tt)+) => {
+        #[cfg(test)]
+        $crate::app::widgets::register(format!($($fmt)+), $rect);
+    };
+}
+
 pub mod demo;
 pub mod widgets;
 pub mod window;

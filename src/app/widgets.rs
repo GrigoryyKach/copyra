@@ -62,7 +62,9 @@ pub fn mark_glyph(painter: &Painter, c: Pos2, col: Color32) {
 /// one id. This wrapper salts the id with the button's position.
 pub fn btn(ui: &mut Ui, label: &str, kind: Btn, p: &Pal) -> Response {
     let pos = ui.cursor().min;
-    ui.push_id(("btn-at", pos.x as i32, pos.y as i32), |ui| theme::button(ui, label, kind, p)).inner
+    let resp = ui.push_id(("btn-at", pos.x as i32, pos.y as i32), |ui| theme::button(ui, label, kind, p)).inner;
+    reg!(resp.rect, "btn:{label}");
+    resp
 }
 
 /// Like [`btn`], but can be shown disabled (muted, no hover, no click).
@@ -86,6 +88,7 @@ pub fn danger_button(ui: &mut Ui, label: &str, p: &Pal) -> Response {
     let t = theme::fade(ui, resp.id.with("hover"), resp.hovered());
     ui.painter().rect(rect, theme::R_CONTROL as f32, theme::alpha(p.raised, (t * 255.0) as u8), Stroke::new(1.0, theme::mix(theme::alpha(p.negative, 140), p.negative, t)), StrokeKind::Inside);
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, label, font, p.negative);
+    reg!(resp.rect, "btn:{label}");
     resp.on_hover_cursor(CursorIcon::PointingHand)
 }
 
@@ -154,4 +157,25 @@ pub fn fit_text(painter: &Painter, s: &str, font: &egui::FontId, max_w: f32) -> 
         }
     }
     String::new()
+}
+
+#[cfg(test)]
+thread_local! {
+    static HITS: std::cell::RefCell<std::collections::HashMap<String, Vec<Rect>>> = std::cell::RefCell::new(Default::default());
+}
+
+#[cfg(test)]
+pub fn register(name: String, rect: Rect) {
+    HITS.with(|h| h.borrow_mut().entry(name).or_default().push(rect));
+}
+
+#[cfg(test)]
+pub fn clear_hits() {
+    HITS.with(|h| h.borrow_mut().clear());
+}
+
+/// Where the control(s) of this name were drawn in the last frame.
+#[cfg(test)]
+pub fn hits(name: &str) -> Vec<Rect> {
+    HITS.with(|h| h.borrow().get(name).cloned().unwrap_or_default())
 }
