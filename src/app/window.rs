@@ -2068,8 +2068,9 @@ mod tests {
         assert!(!w.cfg.record_images);
         reveal(&mut w, &ctx, &format!("switch:{}", u.check_on_start));
         assert_eq!(press(&mut w, &ctx, &format!("switch:{}", u.check_on_start)), ["updates"]);
-        reveal(&mut w, &ctx, &format!("switch:{}", t.autostart));
-        assert_eq!(press(&mut w, &ctx, &format!("switch:{}", t.autostart)), ["autostart"]);
+        let auto = if cfg!(windows) { t.autostart } else { t.autostart_os };
+        reveal(&mut w, &ctx, &format!("switch:{auto}"));
+        assert_eq!(press(&mut w, &ctx, &format!("switch:{auto}")), ["autostart"]);
         reveal(&mut w, &ctx, &format!("btn:{}", t.clear_history));
         assert_eq!(press(&mut w, &ctx, &format!("btn:{}", t.clear_history)), ["dialog"]);
         assert!(matches!(w.dialog, Some(Dialog::Clear { .. })));
