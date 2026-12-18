@@ -1,0 +1,136 @@
+{
+  "schema": 1,
+  "id": "copyra",
+  "name": "Copyra",
+  "tagline": "Clipboard history on Win+V",
+  "description": "Copy as usual, press Win+V, type to search and click what you need. Copyra remembers text, images and files you copied, keeps them on this computer only, and lets you save the ones you reuse into folders. It never records what password managers mark as private. Works offline. No account, no cloud.",
+  "features": [
+    {
+      "title": "Win+V that stays yours",
+      "text": "Copyra takes Win+V only while it runs; nothing in Windows is changed, and quitting brings the Windows panel back. The shortcut can be changed in Settings. The hook looks at the V key while Win is held and nothing else."
+    },
+    {
+      "title": "Text, images and files",
+      "text": "Rich text keeps its formatting (Shift+Enter pastes it as plain text), pictures come back as pictures, and copied files come back as files. Duplicates move to the top instead of piling up."
+    },
+    {
+      "title": "Search and Saved folders",
+      "text": "Type at once to search the text, file names and your own names. Keep what you reuse in Saved folders: addresses, snippets, tracking numbers. Saved items are never removed by the history limits."
+    },
+    {
+      "title": "Private by design",
+      "text": "Copies that password managers mark as private are never recorded, and you can pause recording from the tray. The files are encrypted for your Windows account and never leave this computer."
+    },
+    {
+      "title": "Keyboard first",
+      "text": "Arrows and Enter, Ctrl+1 to 9 for the first nine items, Ctrl+S to save, Shift+Delete to remove, Esc to close. It works in any keyboard layout."
+    },
+    {
+      "title": "Light on memory",
+      "text": "A tiny background process draws nothing and sleeps until something is copied. The window is a separate process that closes when you are done, so it holds no memory in the background."
+    }
+  ],
+  "category": "Productivity",
+  "accent": [
+    "#d2a679",
+    "#87582a"
+  ],
+  "icon": "assets/icon.png",
+  "screenshots": [
+    "assets/screenshots/dark-en-history.png",
+    "assets/screenshots/dark-en-search.png",
+    "assets/screenshots/dark-en-saved.png",
+    "assets/screenshots/dark-en-settings.png"
+  ],
+  "exe": "Copyra.exe",
+  "asset": "Copyra-win-x64.zip",
+  "platforms": [
+    "windows",
+    "linux"
+  ],
+  "requirements": [
+    "Windows 10/11 x64"
+  ],
+  "linux": {
+    "asset": "Copyra-linux-x64.tar.gz",
+    "exe": "copyra",
+    "requirements": "Linux x86_64 with an X11 session (the global shortcut; on Wayland bind a system shortcut to \"copyra --show\" and install wl-clipboard), GTK 3 and libayatana-appindicator3 (tray icon; GNOME also needs the AppIndicator extension), xclip or wl-clipboard for the password-manager check"
+  },
+  "settingsDir": "%APPDATA%\\Copyra",
+  "i18n": {
+    "ru": {
+      "tagline": "История буфера обмена на Win+V",
+      "description": "Копируйте как обычно, нажмите Win+V, начните печатать для поиска и щёлкните нужное. Copyra помнит скопированные текст, изображения и файлы, хранит их только на этом компьютере и позволяет сохранять часто нужное в папки. Он не записывает то, что менеджеры паролей помечают как приватное. Работает без интернета. Без аккаунта и облака.",
+      "category": "Продуктивность",
+      "features": [
+        {
+          "title": "Win+V, который остаётся вашим",
+          "text": "Copyra занимает Win+V, только пока запущен; в Windows ничего не меняется, а после выхода возвращается панель Windows. Сочетание можно сменить в настройках. Хук смотрит только на клавишу V, пока нажата Win, и ни на что больше."
+        },
+        {
+          "title": "Текст, изображения и файлы",
+          "text": "Форматированный текст сохраняет оформление (Shift+Enter вставляет его как простой текст), картинки возвращаются картинками, а скопированные файлы файлами. Повторы поднимаются наверх, а не копятся."
+        },
+        {
+          "title": "Поиск и папки «Сохранённое»",
+          "text": "Начните печатать сразу: поиск идёт по тексту, именам файлов и вашим названиям. Храните нужное в папках: адреса, заготовки, номера отправлений. Лимиты истории сохранённое не удаляют."
+        },
+        {
+          "title": "Приватность по умолчанию",
+          "text": "Копии, которые менеджеры паролей помечают как приватные, не записываются, а запись можно приостановить из трея. Файлы зашифрованы для вашей учётной записи Windows и не покидают этот компьютер."
+        },
+        {
+          "title": "Сначала клавиатура",
+          "text": "Стрелки и Enter, Ctrl+1…9 для первых девяти записей, Ctrl+S чтобы сохранить, Shift+Delete чтобы удалить, Esc чтобы закрыть. Работает в любой раскладке."
+        },
+        {
+          "title": "Лёгкий по памяти",
+          "text": "Крошечный фоновый процесс ничего не рисует и спит, пока что-нибудь не скопируют. Окно это отдельный процесс, он закрывается, когда вы закончили, и не занимает память в фоне."
+        }
+      ],
+      "requirements": [
+        "Windows 10/11 x64"
+      ],
+      "linux": {
+        "requirements": "Linux x86_64 с сеансом X11 (глобальное сочетание клавиш; в Wayland назначьте системное сочетание на «copyra --show» и установите wl-clipboard), GTK 3 и libayatana-appindicator3 (значок в трее; в GNOME нужно расширение AppIndicator), xclip или wl-clipboard для проверки пометки менеджеров паролей"
+      }
+    },
+    "uk": {
+      "tagline": "Історія буфера обміну на Win+V",
+      "description": "Копіюйте як завжди, натисніть Win+V, почніть друкувати для пошуку й клацніть потрібне. Copyra пам'ятає скопійовані текст, зображення та файли, зберігає їх лише на цьому комп'ютері й дозволяє складати часто потрібне в папки. Він не записує те, що менеджери паролів позначають як приватне. Працює без інтернету. Без акаунта та хмари.",
+      "category": "Продуктивність",
+      "features": [
+        {
+          "title": "Win+V, що лишається вашим",
+          "text": "Copyra займає Win+V, лише поки працює; у Windows нічого не змінюється, а після виходу повертається панель Windows. Скорочення можна змінити в налаштуваннях. Хук дивиться лише на клавішу V, поки натиснуто Win, і ні на що інше."
+        },
+        {
+          "title": "Текст, зображення та файли",
+          "text": "Форматований текст зберігає оформлення (Shift+Enter вставляє його як простий текст), картинки повертаються картинками, а скопійовані файли файлами. Повтори піднімаються нагору, а не накопичуються."
+        },
+        {
+          "title": "Пошук і папки «Збережене»",
+          "text": "Почніть друкувати одразу: пошук іде за текстом, назвами файлів і вашими назвами. Зберігайте потрібне в папках: адреси, заготовки, номери відправлень. Ліміти історії збережене не видаляють."
+        },
+        {
+          "title": "Приватність за замовчуванням",
+          "text": "Копії, які менеджери паролів позначають як приватні, не записуються, а запис можна призупинити з трея. Файли зашифровано для вашого облікового запису Windows, і вони не залишають цей комп'ютер."
+        },
+        {
+          "title": "Спершу клавіатура",
+          "text": "Стрілки та Enter, Ctrl+1…9 для перших дев'яти записів, Ctrl+S щоб зберегти, Shift+Delete щоб видалити, Esc щоб закрити. Працює в будь-якій розкладці."
+        },
+        {
+          "title": "Легкий за пам'яттю",
+          "text": "Крихітний фоновий процес нічого не малює й спить, доки щось не скопіюють. Вікно це окремий процес, він закривається, коли ви закінчили, і не займає пам'ять у фоні."
+        }
+      ],
+      "requirements": [
+        "Windows 10/11 x64"
+      ],
+      "linux": {
+        "requirements": "Linux x86_64 із сеансом X11 (глобальне скорочення; у Wayland призначте системне скорочення на «copyra --show» і встановіть wl-clipboard), GTK 3 і libayatana-appindicator3 (значок у треї; у GNOME потрібне розширення AppIndicator), xclip або wl-clipboard для перевірки позначки менеджерів паролів"
+      }
+    }
+  }
+}

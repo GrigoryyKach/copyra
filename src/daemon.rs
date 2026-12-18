@@ -331,6 +331,11 @@ pub fn handle(msg: &str) -> String {
     let (a, b, c) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
     match cmd {
         "ping" => "pong".into(),
+        // Linux/Wayland: the `wl-paste --watch` child announces a copy (no data travels with it).
+        "clip_changed" => {
+            clipboard_changed();
+            ok_json()
+        }
         "show" => {
             open_async(None);
             "ok".into()

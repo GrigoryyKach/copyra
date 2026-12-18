@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(not(windows), allow(dead_code))]
 
 //! Copyra: a clipboard history opened with Win+V. Copy as usual; press the shortcut, type to search, click an item.
 //!
