@@ -86,6 +86,10 @@ fn main() {
         if has("--selftest") {
             std::process::exit(selftest::run());
         }
+        if let Some(i) = args.iter().position(|a| a == "--make-store") {
+            let num = |k: usize| args.get(i + k).and_then(|v| v.parse::<usize>().ok()).unwrap_or(0);
+            std::process::exit(selftest::make_store(num(1), num(2)));
+        }
         if let Some(desktop) = value("--on-desktop") {
             std::process::exit(selftest::run_on_desktop(&desktop, &args));
         }

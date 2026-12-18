@@ -1570,11 +1570,21 @@ impl eframe::App for Window {
         if let Some(s) = &mut self.shot {
             s.drive(ctx);
         }
-        if let (Some(path), false) = (&self.timing, self.timing_done) {
-            // `frame` is the start of the second frame (the first one is on screen), `focus` the first frame with the focus.
-            let focused = ctx.input(|i| i.viewport().focused) == Some(true);
-            if self.frames >= 2 && (focused || self.frames > 120) {
-                let _ = std::fs::write(path, format!("{}\n{}\n", epoch_ms(), self.frames));
+        if let Some(path) = self.timing.clone() {
+            // `paint`: the start of the second frame (the first one is on screen); `focus`: the first frame with the focus.
+            // Both are milliseconds after the daemon started the window (`COPYRA_T0`).
+            let t0: u128 = std::env::var("COPYRA_T0").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+            let note = |what: &str| {
+                use std::io::Write;
+                if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
+                    let _ = writeln!(f, "{what} {}", epoch_ms().saturating_sub(t0));
+                }
+            };
+            if self.frames == 2 {
+                note("paint");
+            }
+            if !self.timing_done && ctx.input(|i| i.viewport().focused) == Some(true) {
+                note("focus");
                 self.timing_done = true;
             }
         }
@@ -1619,8 +1629,10 @@ pub fn run(dir: PathBuf, prev: isize, view: Option<String>) -> eframe::Result<()
         }
     }
     // Everything the first frame needs is read before the window exists.
+    super::mark("main");
     let cfg = Config::load_from(&dir);
     let store = Store::load(&dir, false);
+    super::mark("store");
     let pos = super::initial_position(SIZE);
     let mut viewport = egui::ViewportBuilder::default()
         .with_title("Copyra")
@@ -1636,7 +1648,12 @@ pub fn run(dir: PathBuf, prev: isize, view: Option<String>) -> eframe::Result<()
         viewport = viewport.with_position(p);
     }
     let options = eframe::NativeOptions { viewport, centered: pos.is_none(), ..Default::default() };
-    let result = eframe::run_native("Copyra", options, Box::new(move |cc| Ok(Box::new(Window::new(cc, cfg, dir, store, view)))));
+    let result = eframe::run_native("Copyra", options, Box::new(move |cc| {
+        super::mark("context");
+        let w = Window::new(cc, cfg, dir, store, view);
+        super::mark("app");
+        Ok(Box::new(w))
+    }));
     if RESTORE.load(Ordering::Relaxed) && !demo_mode {
         platform::restore_foreground(prev);
     }

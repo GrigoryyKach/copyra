@@ -81,6 +81,10 @@ pub fn recording() -> bool {
 
 #[cfg(not(test))]
 fn spawn(args: &[&str]) {
+    if config::is_test_instance() {
+        // The open-time measurement: the window reports how long after this moment its first frame was shown.
+        std::env::set_var("COPYRA_T0", now_ms().to_string());
+    }
     platform::spawn(args);
 }
 
@@ -332,6 +336,15 @@ pub fn handle(msg: &str) -> String {
     match cmd {
         "ping" => "pong".into(),
         // Linux/Wayland: the `wl-paste --watch` child announces a copy (no data travels with it).
+        // Measurement helper (self-test builds only): records a generated picture as if it had been copied.
+        #[cfg(feature = "selftest")]
+        "selftest_image" => {
+            if let (Ok(w), Ok(h)) = (a.parse::<u32>(), b.parse::<u32>()) {
+                let rgba: Vec<u8> = (0..w * h).flat_map(|i| [(i % 255) as u8, ((i / 7) % 255) as u8, 90, 255]).collect();
+                record(clip::Raw { dib: Some(clip::build_dib(w, h, &rgba)), ..Default::default() });
+            }
+            ok_json()
+        }
         "clip_changed" => {
             clipboard_changed();
             ok_json()

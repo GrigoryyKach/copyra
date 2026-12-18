@@ -37,6 +37,20 @@ pub fn setup(cc: &eframe::CreationContext<'_>, cfg: &mut Config) -> Lang {
     i18n::resolve(cfg.language.as_deref())
 }
 
+/// Writes "<label> <ms since the daemon started this window>" to `COPYRA_TIMING` (test instances only).
+pub fn mark(label: &str) {
+    if !config::is_test_instance() {
+        return;
+    }
+    let Some(path) = std::env::var_os("COPYRA_TIMING") else { return };
+    let t0: u128 = std::env::var("COPYRA_T0").ok().and_then(|v| v.parse().ok()).unwrap_or(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{label} {}", now.saturating_sub(t0));
+    }
+}
+
 /// The window icon, from the same artwork that is embedded in the exe.
 pub fn app_icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(crate::ICON_PNG).unwrap_or_default()

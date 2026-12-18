@@ -161,6 +161,23 @@ fn create_station() -> Result<String, String> {
     Ok(name)
 }
 
+/// `--make-store <n> <images>`: fills the data folder (`COPYRA_DATA_DIR`) with n invented items, `images` of them pictures.
+pub fn make_store(n: usize, images: usize) -> i32 {
+    let dir = crate::config::data_dir();
+    let _ = crate::config::create_private_dir(&dir);
+    let mut store = crate::store::Store::load(&dir, true);
+    for i in 0..n {
+        let item = if i < images {
+            crate::app::demo::picture(640 + (i as u32 % 5) * 100, 400 + (i as u32 % 3) * 50, i as f32 / 10.0)
+        } else {
+            crate::store::NewItem { kind: Kind::Text, text: format!("Invented note number {i}: the quick brown fox jumps over the lazy dog, again and again."), ..Default::default() }
+        };
+        store.add(daemon::now_ms() - (n - i) as i64 * 1000, item, 10_000, 0);
+    }
+    println!("{} items", store.items.len());
+    0
+}
+
 pub fn run() -> i32 {
     let dir = std::env::temp_dir().join(format!("copyra-selftest-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
