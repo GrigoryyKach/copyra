@@ -106,6 +106,11 @@ fn bytes_of(f: u32, limit: usize) -> Result<Vec<u8>, bool> {
 /// Reads what is on the clipboard now: the privacy flags and the raw formats worth recording. `None` when the
 /// clipboard could not be opened. Image formats are read only when there is no text (a spreadsheet copy carries both).
 pub fn read_current() -> Option<(Flags, Raw)> {
+    read_with(false)
+}
+
+/// `all`: read the formats even when a privacy flag says not to record (only the self-test does that, to check what we wrote).
+pub fn read_with(all: bool) -> Option<(Flags, Raw)> {
     if !open() {
         return None;
     }
@@ -115,7 +120,7 @@ pub fn read_current() -> Option<(Flags, Raw)> {
         flags.no_history = bytes_of(f.can_include, 16).is_ok_and(|b| b.len() >= 4 && b[..4] == [0, 0, 0, 0]);
     }
     let mut raw = Raw::default();
-    if flags.recordable() {
+    if all || flags.recordable() {
         if avail(CF_UNICODETEXT) {
             match bytes_of(CF_UNICODETEXT, MAX_TEXT * 3 + 2) {
                 Ok(b) => raw.text = Some(clip::utf16_text(&b)),

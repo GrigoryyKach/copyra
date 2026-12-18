@@ -147,7 +147,7 @@ impl Window {
             }
         }
         let test_env = |k: &str| if demo_mode { std::env::var(k).ok() } else { None };
-        let first_run = !cfg.first_run_done || test_env("COPYRA_FIRST_RUN").is_some();
+        let first_run = if demo_mode { test_env("COPYRA_FIRST_RUN").is_some() } else { !cfg.first_run_done };
         let updater = Updater::new("copyra", crate::REPO_URL.trim_start_matches("https://github.com/"), env!("CARGO_PKG_VERSION")).relaunch_args(&["--background"]).before_restart(stop_daemon);
         let mut w = Window {
             cfg,
@@ -535,13 +535,13 @@ impl Window {
         let lang = self.lang;
         let body = match e.kind {
             Kind::Text => preview_lines(&e.text),
-            Kind::Image => format!("{} {} × {}", t_.kind_image, e.w, e.h),
+            Kind::Image => t_.kind_image.to_string(),
             Kind::Files => e.files.iter().map(|f| store::file_name(f)).collect::<Vec<_>>().join(", "),
         };
         if saved {
             let title = if e.name.is_empty() { body.lines().next().unwrap_or("").to_string() } else { e.name.clone() };
             lines.push((layout(ui, &title, theme::medium(14.0), p.text, tw, 1), 4.0));
-            let second = if e.name.is_empty() { fmt::detail(&e, lang) } else { body.lines().next().unwrap_or("").to_string() };
+            let second = if e.name.is_empty() { if e.kind == Kind::Image { format!("{} × {}  ·  {}", e.w, e.h, fmt::bytes(e.size, lang)) } else { fmt::detail(&e, lang) } } else { body.lines().next().unwrap_or("").to_string() };
             lines.push((layout(ui, &second, theme::reg(13.0), p.text2, tw, 1), 0.0));
             if show_folder {
                 let folder = self.store.folders.iter().find(|f| f.id == e.folder).map(|f| f.name.as_str()).unwrap_or("");
@@ -549,7 +549,8 @@ impl Window {
             }
         } else {
             lines.push((layout(ui, &body, theme::reg(13.5), p.text, tw, 2), 4.0));
-            let meta = format!("{}  ·  {}", fmt::when(e.at, daemon::now_ms(), lang), fmt::detail(&e, lang));
+            let detail = if e.kind == Kind::Image { format!("{} × {}  ·  {}", e.w, e.h, fmt::bytes(e.size, lang)) } else { fmt::detail(&e, lang) };
+            let meta = format!("{}  ·  {}", fmt::when(e.at, daemon::now_ms(), lang), detail);
             lines.push((layout(ui, &meta, theme::reg(11.5), p.muted, tw, 1), 0.0));
         }
         let total: f32 = lines.iter().map(|(g, gap)| g.size().y + gap).sum();
@@ -708,7 +709,7 @@ impl Window {
                 .text_color(p.text)
                 .desired_width(edit_rect.width())
                 .frame(egui::Frame::NONE)
-                .margin(Margin::symmetric(0, 8)),
+                .margin(Margin::symmetric(0, 9)).align(Align2::LEFT_CENTER),
         );
         if self.dialog.is_none() && self.view == View::Main && (self.frames < 30 || (!resp.has_focus() && ctx.input(|i| i.focused) && !ctx.egui_wants_keyboard_input())) {
             resp.request_focus();
@@ -1199,9 +1200,11 @@ fn combo_row<T: PartialEq + Copy>(ui: &mut Ui, p: &Pal, title: &str, hint: &str,
     let mut picked = None;
     let w = ui.available_width();
     ui.horizontal(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(w - width - 24.0);
+        ui.allocate_ui_with_layout(vec2(w - width - 24.0, 36.0), Layout::top_down(Align::Min).with_main_align(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
+            if hint.is_empty() {
+                ui.add_space(8.0);
+            }
             ui.label(RichText::new(title).font(theme::reg(14.0)).color(p.text));
             if !hint.is_empty() {
                 theme::hint(ui, hint, p);
@@ -1244,13 +1247,8 @@ impl Window {
         let body = Rect::from_min_max(pos2(outer.left() + 20.0, back.bottom() + 8.0), pos2(outer.right() - 14.0, outer.bottom() - 10.0));
         let mut body_ui = ui.new_child(egui::UiBuilder::new().id_salt("settings-body").max_rect(body));
         body_ui.set_clip_rect(body);
-        let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
-        if self.scroll_bottom {
-            scroll = scroll.vertical_scroll_offset(100_000.0);
-            if self.frames > 8 {
-                self.scroll_bottom = false;
-            }
-        }
+        let scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        let to_bottom = self.scroll_bottom && self.frames < 30;
         scroll.show(&mut body_ui, |ui| {
             ui.set_width(body.width() - 14.0);
             for n in self.dstate.notices.clone() {
@@ -1351,6 +1349,9 @@ impl Window {
                 }
             });
             ui.add_space(8.0);
+            if to_bottom {
+                ui.scroll_to_cursor(Some(Align::BOTTOM));
+            }
         });
     }
 
@@ -1640,4 +1641,134 @@ pub fn run(dir: PathBuf, prev: isize, view: Option<String>) -> eframe::Result<()
         platform::restore_foreground(prev);
     }
     result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn window() -> (Window, egui::Context) {
+        let dir = std::env::temp_dir().join(format!("copyra-window-test-{}", std::process::id()));
+        let ctx = egui::Context::default();
+        theme::install(&ctx, theme::ThemeMode::Dark);
+        let mut w = Window::build(Config::default(), Lang::En, dir, Store::empty(&std::env::temp_dir()), None, true);
+        w.first_run = false;
+        (w, ctx)
+    }
+
+    /// One frame with an optional pointer event; returns nothing, the window keeps what it drew.
+    fn frame(w: &mut Window, ctx: &egui::Context, pos: Option<egui::Pos2>, click: bool) {
+        let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(SIZE.0, SIZE.1))), ..Default::default() };
+        if let Some(pos) = pos {
+            input.events.push(egui::Event::PointerMoved(pos));
+            if click {
+                for pressed in [true, false] {
+                    input.events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                }
+            }
+        }
+        let mut out = ctx.run_ui(input, |ui| w.draw(ui));
+        out.textures_delta.clear();
+    }
+
+    /// Moves the pointer over `pos` for two frames (the buttons of a row appear on hover), then clicks it.
+    fn click(w: &mut Window, ctx: &egui::Context, pos: egui::Pos2) {
+        frame(w, ctx, Some(pos), false);
+        frame(w, ctx, Some(pos), false);
+        frame(w, ctx, Some(pos), true);
+        frame(w, ctx, None, false);
+    }
+
+    fn rows(w: &mut Window, ctx: &egui::Context) -> Vec<(Ref, Rect)> {
+        frame(w, ctx, None, false);
+        w.drawn.clone()
+    }
+
+    #[test]
+    fn history_rows_have_separate_buttons() {
+        let (mut w, ctx) = window();
+        for i in 0..3 {
+            let (r, rect) = rows(&mut w, &ctx)[i];
+            let Ref::Hist(id) = r else { panic!("history row expected") };
+            let acts = action_rects(rect, false);
+            // Delete.
+            w.sent.clear();
+            click(&mut w, &ctx, acts[0].0.center());
+            assert_eq!(w.sent, vec![format!("delete h{id}")], "delete in row {i}");
+            // Save: opens the dialog for this row only.
+            w.sent.clear();
+            click(&mut w, &ctx, acts[1].0.center());
+            assert!(matches!(w.dialog, Some(Dialog::Save { hid, .. }) if hid == id), "save in row {i}");
+            assert!(w.sent.is_empty());
+            w.dialog = None;
+            // The row itself copies it (and only it).
+            w.sent.clear();
+            click(&mut w, &ctx, pos2(rect.left() + 120.0, rect.center().y));
+            assert_eq!(w.sent, vec![format!("copy h{id}")], "copy of row {i}");
+        }
+    }
+
+    #[test]
+    fn saved_rows_have_separate_buttons() {
+        let (mut w, ctx) = window();
+        w.tab = Tab::Saved;
+        w.rebuild_vis();
+        for i in 0..3 {
+            let (r, rect) = rows(&mut w, &ctx)[i];
+            let Ref::Saved(id) = r else { panic!("saved row expected") };
+            let acts = action_rects(rect, true);
+            assert_eq!(acts.iter().map(|a| a.1).collect::<Vec<_>>(), ["delete", "move", "rename"]);
+            w.sent.clear();
+            click(&mut w, &ctx, acts[0].0.center());
+            assert!(matches!(w.dialog, Some(Dialog::DeleteSaved { id: d }) if d == id), "delete in row {i}");
+            w.dialog = None;
+            click(&mut w, &ctx, acts[1].0.center());
+            assert!(matches!(w.dialog, Some(Dialog::Move { id: d, .. }) if d == id), "move in row {i}");
+            w.dialog = None;
+            click(&mut w, &ctx, acts[2].0.center());
+            assert!(matches!(w.dialog, Some(Dialog::RenameSaved { id: d, .. }) if d == id), "rename in row {i}");
+            w.dialog = None;
+            assert!(w.sent.is_empty(), "the buttons must not copy: {:?}", w.sent);
+        }
+    }
+
+    #[test]
+    fn search_shows_a_saved_group_above_the_history_group() {
+        let (mut w, _ctx) = window();
+        w.query = "e".into();
+        w.rebuild_vis();
+        assert_eq!(w.vis.first(), Some(&Vis::Head(true)));
+        assert!(w.vis.contains(&Vis::Head(false)));
+        w.query = "zzzz-no-such".into();
+        w.rebuild_vis();
+        assert!(w.vis.is_empty());
+        // The folder name is searched too, and every word must match.
+        w.query = "work install".into();
+        w.rebuild_vis();
+        assert_eq!(w.order.len(), 1);
+    }
+
+    #[test]
+    fn keys_copy_the_selected_row_and_number_keys_pick_rows() {
+        let (mut w, ctx) = window();
+        let key = |k: Key, m: Modifiers| egui::Event::Key { key: k, physical_key: Some(k), pressed: true, repeat: false, modifiers: m };
+        let run = |w: &mut Window, ev: egui::Event| {
+            let mut input = egui::RawInput { screen_rect: Some(Rect::from_min_size(egui::Pos2::ZERO, vec2(SIZE.0, SIZE.1))), ..Default::default() };
+            input.events.push(ev);
+            let mut out = ctx.run_ui(input, |ui| w.draw(ui));
+            out.textures_delta.clear();
+        };
+        run(&mut w, key(Key::ArrowDown, Modifiers::NONE));
+        run(&mut w, key(Key::Enter, Modifiers::NONE));
+        let Ref::Hist(second) = w.order[1] else { panic!() };
+        assert_eq!(w.sent.pop(), Some(format!("copy h{second}")));
+        run(&mut w, key(Key::Enter, Modifiers::SHIFT));
+        assert_eq!(w.sent.pop(), Some(format!("copy h{second} plain")));
+        let Ref::Hist(third) = w.order[2] else { panic!() };
+        run(&mut w, key(Key::Num3, Modifiers::CTRL));
+        assert_eq!(w.sent.pop(), Some(format!("copy h{third}")));
+        // A Cyrillic layout reports a different logical key but the same physical one.
+        run(&mut w, egui::Event::Key { key: Key::Q, physical_key: Some(Key::S), pressed: true, repeat: false, modifiers: Modifiers::CTRL });
+        assert!(matches!(w.dialog, Some(Dialog::Save { .. })));
+    }
 }

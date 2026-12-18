@@ -41,6 +41,9 @@ static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
 static RECORDING_UNTIL: AtomicI64 = AtomicI64::new(0);
 /// Tests and demos run without the real clipboard, shortcut, hook and autostart.
 static LIVE: AtomicBool = AtomicBool::new(true);
+/// The self-test (feature `selftest`) runs the real watcher in a private window station, with no shortcut and no tray.
+#[cfg(feature = "selftest")]
+pub static SELFTEST_WATCH: AtomicBool = AtomicBool::new(false);
 
 pub fn now_ms() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0)
@@ -516,13 +519,20 @@ pub fn run(dir: PathBuf) {
             d.via_hook = matches!(result, Ok(crate::hotkey::Via::Hook));
             d.hotkey_error = result.err();
         });
+        if cfg!(feature = "selftest") && !live {
+            return;
+        }
         if let Some(s) = with(|d| d.tray_state()) {
             tray::create(&s, crate::ICON_PNG);
         }
     };
     #[cfg(windows)]
     {
-        crate::winloop::run(live.then_some(hotkey), live, on_ready);
+        #[cfg(feature = "selftest")]
+        let watch = live || SELFTEST_WATCH.load(Ordering::Relaxed);
+        #[cfg(not(feature = "selftest"))]
+        let watch = live;
+        crate::winloop::run(live.then_some(hotkey), watch, on_ready);
         tray::remove();
     }
     #[cfg(unix)]
