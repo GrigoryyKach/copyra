@@ -31,6 +31,8 @@ strings! {
         // Daemon and tray
         folder_default: "General", "Общее", "Загальне";
         notice_corrupt: "The file {name} could not be read and was set aside. That list starts empty.", "Файл {name} не удалось прочитать, он отложен в сторону. Этот список начат заново.", "Файл {name} не вдалося прочитати, його відкладено. Цей список починається заново.";
+        notice_unreadable: "The file {name} could not be read (locked by another program?). Copyra will not change it in this run; restart it later.", "Файл {name} не удалось прочитать (занят другой программой?). В этом запуске Copyra его не меняет; перезапустите позже.", "Файл {name} не вдалося прочитати (зайнятий іншою програмою?). У цьому запуску Copyra його не змінює; перезапустіть пізніше.";
+        err_save: "The change was not saved: the item is gone, or the disk is full or the file is locked", "Изменение не сохранено: записи уже нет, диск полон или файл занят", "Зміну не збережено: запису вже немає, диск заповнений або файл зайнятий";
         notice_newer: "The file {name} comes from a newer Copyra and was set aside.", "Файл {name} создан более новой версией Copyra и отложен в сторону.", "Файл {name} створено новішою версією Copyra, його відкладено.";
         notice_config_corrupt: "The settings file was broken and was set aside as {name}. Defaults are used.", "Файл настроек был повреждён и сохранён как {name}. Используются настройки по умолчанию.", "Файл налаштувань було пошкоджено, його збережено як {name}. Використано типові налаштування.";
         tray_open: "Open Copyra", "Открыть Copyra", "Відкрити Copyra";
@@ -105,7 +107,7 @@ strings! {
         move_btn: "Move", "Переместить", "Перемістити";
         delete_btn: "Delete", "Удалить", "Видалити";
         confirm_delete_saved: "Delete this saved item?", "Удалить это сохранённое?", "Видалити це збережене?";
-        confirm_delete_saved_hint: "It will be removed for good.", "Оно будет удалено навсегда.", "Його буде видалено назавжди.";
+        confirm_delete_saved_hint: "This can't be undone.", "Отменить это нельзя.", "Скасувати це не можна.";
         confirm_folder_empty: "Delete the folder «{name}»?", "Удалить папку «{name}»?", "Видалити папку «{name}»?";
         confirm_folder_1: "Delete the folder «{name}» and its {n} saved item?", "Удалить папку «{name}» и {n} сохранённую запись в ней?", "Видалити папку «{name}» і {n} збережений запис у ній?";
         confirm_folder_2: "Delete the folder «{name}» and its {n} saved items?", "Удалить папку «{name}» и {n} сохранённые записи в ней?", "Видалити папку «{name}» і {n} збережені записи в ній?";

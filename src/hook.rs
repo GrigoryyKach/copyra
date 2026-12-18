@@ -31,6 +31,8 @@ pub struct Key {
     pub down: bool,
     /// Injected by Copyra itself.
     pub own: bool,
+    /// The event's own time stamp in milliseconds (`KBDLLHOOKSTRUCT.time`), wrapping.
+    pub time: u32,
 }
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -42,28 +44,40 @@ pub struct Mods {
 }
 
 /// Is a `V` we swallowed still held? Its repeats and its release are swallowed too, so one press opens once.
-#[derive(Default, Debug)]
+#[derive(Clone, Copy, Default, Debug)]
 pub struct State {
     pub swallowing: bool,
+    /// Time of the last `V` event while swallowing.
+    pub last: u32,
 }
+
+/// The longest gap between two `V` events that still counts as one held key (the auto-repeat delay is at most about a
+/// second). A later `V` without Win is typing: the release of the swallowed one was lost (lock screen, UAC).
+pub const REPEAT_GAP_MS: u32 = 1100;
 
 pub fn decide(st: &mut State, k: Key, m: Mods) -> Verdict {
     if k.own || k.vk != VK_V {
         return Verdict::Pass;
     }
-    if k.down {
+    if !k.down {
         if st.swallowing {
-            return Verdict::Swallow; // auto-repeat
-        }
-        if m.win && !m.ctrl && !m.shift && !m.alt {
-            st.swallowing = true;
-            return Verdict::Open;
+            st.swallowing = false;
+            return Verdict::Swallow; // the release, even if Win went up first
         }
         return Verdict::Pass;
     }
     if st.swallowing {
-        st.swallowing = false;
-        return Verdict::Swallow; // the release, even if Win went up first
+        let held = m.win || k.time.wrapping_sub(st.last) <= REPEAT_GAP_MS;
+        if held {
+            st.last = k.time;
+            return Verdict::Swallow; // auto-repeat
+        }
+        st.swallowing = false; // a lost release: this is a new, ordinary V
+    }
+    if m.win && !m.ctrl && !m.shift && !m.alt {
+        st.swallowing = true;
+        st.last = k.time;
+        return Verdict::Open;
     }
     Verdict::Pass
 }
@@ -94,7 +108,7 @@ mod imp {
     static LIVE: AtomicBool = AtomicBool::new(false);
 
     thread_local! {
-        static STATE: Cell<bool> = const { Cell::new(false) };
+        static STATE: Cell<State> = const { Cell::new(State { swallowing: false, last: 0 }) };
         static HOOK: Cell<HHOOK> = const { Cell::new(std::ptr::null_mut()) };
     }
 
@@ -110,17 +124,18 @@ mod imp {
             // Only V is looked at; any other key falls through to CallNextHookEx below untouched.
             if k.vkCode == VK_V {
                 let is_down = wp as u32 == WM_KEYDOWN || wp as u32 == WM_SYSKEYDOWN;
-                let mut st = State { swallowing: STATE.with(Cell::get) };
-                let mods = if is_down && !st.swallowing {
+                let mut st = STATE.with(Cell::get);
+                let mods = if is_down {
                     Mods { win: down(VK_LWIN) || down(VK_RWIN), ctrl: down(VK_CONTROL), shift: down(VK_SHIFT), alt: down(VK_MENU) }
                 } else {
                     Mods::default()
                 };
-                let v = decide(&mut st, Key { vk: k.vkCode, down: is_down, own: k.dwExtraInfo == OWN_TAG }, mods);
-                STATE.with(|s| s.set(st.swallowing));
+                let v = decide(&mut st, Key { vk: k.vkCode, down: is_down, own: k.dwExtraInfo == OWN_TAG, time: k.time }, mods);
+                STATE.with(|s| s.set(st));
                 match v {
                     Verdict::Open => {
-                        crate::winloop::post_hook_open();
+                        // The mask key goes first, then (from the same handler) the open request: only then are we the
+                        // last to have sent input, which is what lets the window take the foreground.
                         // SAFETY: posting a message to this very thread.
                         unsafe { PostThreadMessageW(GetCurrentThreadId(), T_MASK, 0, 0) };
                         return 1;
@@ -139,7 +154,7 @@ mod imp {
         unsafe {
             let h = SetWindowsHookExW(WH_KEYBOARD_LL, Some(proc), GetModuleHandleW(std::ptr::null()), 0);
             HOOK.with(|c| c.set(h));
-            STATE.with(|s| s.set(false));
+            STATE.with(|s| s.set(State::default()));
             !h.is_null()
         }
     }
@@ -165,9 +180,13 @@ mod imp {
 
     /// Starts the hook thread. `Err` when Windows refused the hook.
     pub fn start() -> Result<(), String> {
+        // One start or stop at a time; `stop` waits until the thread is gone, so `running()` is the truth.
+        let _guard = GATE.lock().unwrap_or_else(|e| e.into_inner());
         if running() {
             return Ok(());
         }
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let cancel_in = cancel.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         std::thread::Builder::new()
             .name("copyra-hook".into())
@@ -182,12 +201,20 @@ mod imp {
                         let _ = tx.send(Err("hook".to_string()));
                         return;
                     }
+                    if cancel_in.load(Ordering::Relaxed) {
+                        // The caller gave up waiting: no hook may stay behind.
+                        uninstall();
+                        return;
+                    }
                     THREAD.store(GetCurrentThreadId(), Ordering::Relaxed);
                     LIVE.store(true, Ordering::Relaxed);
                     let _ = tx.send(Ok(()));
                     while GetMessageW(&mut msg, std::ptr::null_mut(), 0, 0) > 0 {
                         match msg.message {
-                            T_MASK => inject_mask(),
+                            T_MASK => {
+                                inject_mask();
+                                crate::winloop::post_hook_open();
+                            }
                             T_REINSTALL => {
                                 uninstall();
                                 install();
@@ -202,8 +229,16 @@ mod imp {
                 }
             })
             .map_err(|e| e.to_string())?;
-        rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap_or_else(|_| Err("timeout".into()))
+        match rx.recv_timeout(std::time::Duration::from_secs(3)) {
+            Ok(r) => r,
+            Err(_) => {
+                cancel.store(true, Ordering::Relaxed);
+                Err("timeout".into())
+            }
+        }
     }
+
+    static GATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     use windows_sys::Win32::UI::WindowsAndMessaging::PeekMessageW;
 
@@ -215,8 +250,16 @@ mod imp {
         }
     }
 
+    /// Stops the hook and returns only when the thread has really ended (a start right after must not see it).
     pub fn stop() {
+        let _guard = GATE.lock().unwrap_or_else(|e| e.into_inner());
         post(T_STOP);
+        for _ in 0..400 {
+            if !running() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 
     /// After sleep or an unlock Windows may have dropped the hook: put it back.
@@ -234,7 +277,7 @@ mod tests {
     use super::*;
 
     fn k(vk: u32, down: bool) -> Key {
-        Key { vk, down, own: false }
+        Key { vk, down, own: false, time: 0 }
     }
     const WIN: Mods = Mods { win: true, ctrl: false, shift: false, alt: false };
     const NONE: Mods = Mods { win: false, ctrl: false, shift: false, alt: false };
@@ -282,7 +325,41 @@ mod tests {
     #[test]
     fn our_own_injected_key_is_ignored() {
         let mut st = State::default();
-        assert_eq!(decide(&mut st, Key { vk: VK_V, down: true, own: true }, WIN), Verdict::Pass);
+        assert_eq!(decide(&mut st, Key { vk: VK_V, down: true, own: true, time: 0 }, WIN), Verdict::Pass);
         assert!(!st.swallowing);
+    }
+
+    fn kt(down: bool, time: u32) -> Key {
+        Key { vk: VK_V, down, own: false, time }
+    }
+
+    #[test]
+    fn a_lost_release_does_not_eat_the_next_typed_v() {
+        let mut st = State::default();
+        assert_eq!(decide(&mut st, kt(true, 1_000), WIN), Verdict::Open);
+        // The key-up never came (lock screen). Much later the user types a plain V.
+        assert_eq!(decide(&mut st, kt(true, 60_000), NONE), Verdict::Pass);
+        assert!(!st.swallowing);
+        assert_eq!(decide(&mut st, kt(false, 60_050), NONE), Verdict::Pass);
+        // And a new Win+V works again.
+        assert_eq!(decide(&mut st, kt(true, 61_000), WIN), Verdict::Open);
+    }
+
+    #[test]
+    fn repeats_after_win_was_released_first_are_still_swallowed() {
+        let mut st = State::default();
+        assert_eq!(decide(&mut st, kt(true, 1_000), WIN), Verdict::Open);
+        // Win up, V still held: the first auto-repeat comes after the repeat delay, then every ~30 ms.
+        assert_eq!(decide(&mut st, kt(true, 1_500), NONE), Verdict::Swallow);
+        assert_eq!(decide(&mut st, kt(true, 1_530), NONE), Verdict::Swallow);
+        assert_eq!(decide(&mut st, kt(false, 1_800), NONE), Verdict::Swallow);
+        assert_eq!(decide(&mut st, kt(true, 1_900), NONE), Verdict::Pass);
+    }
+
+    #[test]
+    fn the_clock_may_wrap() {
+        let mut st = State::default();
+        assert_eq!(decide(&mut st, kt(true, u32::MAX - 100), WIN), Verdict::Open);
+        assert_eq!(decide(&mut st, kt(true, 400), NONE), Verdict::Swallow);
     }
 }

@@ -123,6 +123,8 @@ pub enum LoadNote {
     Corrupt(String),
     /// The file comes from a newer Copyra and was set aside under this name.
     Newer(String),
+    /// The file exists but could not be read (locked, access denied). Nothing is written to it in this run.
+    Unreadable(String),
 }
 
 /// What the clipboard held, ready to be stored.
@@ -190,30 +192,54 @@ pub struct Store {
     next_saved: u64,
     next_folder: u64,
     pub notes: Vec<LoadNote>,
+    /// An index could not be read: changing it would overwrite data that is only unreadable for now.
+    locked_history: bool,
+    locked_saved: bool,
 }
 
-fn read_index<T: for<'a> Deserialize<'a>>(path: &Path, write: bool, notes: &mut Vec<LoadNote>, version_of: fn(&T) -> u32) -> Option<T> {
-    let bytes = std::fs::read(path).ok()?;
-    let parsed = crypt::unprotect(&bytes).and_then(|plain| serde_json::from_slice::<T>(&plain).ok());
+/// `Ok(None)`: there is no such file. `Err`: it exists but cannot be read, even after a few tries.
+fn read_file(path: &Path) -> Result<Option<Vec<u8>>, ()> {
+    for attempt in 0..5 {
+        match std::fs::read(path) {
+            Ok(b) => return Ok(Some(b)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) if attempt < 4 => std::thread::sleep(std::time::Duration::from_millis(100)),
+            Err(_) => {}
+        }
+    }
+    Err(())
+}
+
+/// `Ok(None)`: missing, broken or newer (a note says which). `Err`: unreadable for now.
+fn read_index<T: for<'a> Deserialize<'a>>(path: &Path, write: bool, notes: &mut Vec<LoadNote>, version_of: fn(&T) -> u32) -> Result<Option<T>, ()> {
     let name = || path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let bytes = match read_file(path) {
+        Ok(Some(b)) => b,
+        Ok(None) => return Ok(None),
+        Err(()) => {
+            notes.push(LoadNote::Unreadable(name()));
+            return Err(());
+        }
+    };
+    let parsed = crypt::unprotect(&bytes).and_then(|plain| serde_json::from_slice::<T>(&plain).ok());
     match parsed {
-        Some(t) if version_of(&t) <= VERSION => Some(t),
+        Some(t) if version_of(&t) <= VERSION => Ok(Some(t)),
         Some(_) => {
             let n = if write { keep_aside(path).unwrap_or_else(name) } else { name() };
             notes.push(LoadNote::Newer(n));
-            None
+            Ok(None)
         }
         None => {
             let n = if write { keep_aside(path).unwrap_or_else(name) } else { name() };
             notes.push(LoadNote::Corrupt(n));
-            None
+            Ok(None)
         }
     }
 }
 
 impl Store {
     pub fn empty(dir: &Path) -> Store {
-        Store { dir: dir.to_path_buf(), items: Vec::new(), next: 1, saved: Vec::new(), folders: Vec::new(), next_saved: 1, next_folder: 1, notes: Vec::new() }
+        Store { dir: dir.to_path_buf(), items: Vec::new(), next: 1, saved: Vec::new(), folders: Vec::new(), next_saved: 1, next_folder: 1, notes: Vec::new(), locked_history: false, locked_saved: false }
     }
 
     /// Reads both files. `write = true` is the daemon: broken files are set aside and orphan blobs removed.
@@ -221,32 +247,68 @@ impl Store {
     pub fn load(dir: &Path, write: bool) -> Store {
         let mut s = Store::empty(dir);
         let mut notes = Vec::new();
-        if let Some(mut h) = read_index::<HistoryFile>(&dir.join("history.dat"), write, &mut notes, |f| f.v) {
-            if h.v < 1 {
-                // Version 0 had no content hash.
-                for e in &mut h.items {
-                    if e.hash == 0 {
-                        e.hash = NewItem { kind: e.kind, text: e.text.clone(), files: e.files.clone(), ..Default::default() }.hash();
+        match read_index::<HistoryFile>(&dir.join("history.dat"), write, &mut notes, |f| f.v) {
+            Ok(Some(mut h)) => {
+                if h.v < 1 {
+                    // Version 0 had no content hash.
+                    for e in &mut h.items {
+                        if e.hash == 0 {
+                            e.hash = NewItem { kind: e.kind, text: e.text.clone(), files: e.files.clone(), ..Default::default() }.hash();
+                        }
                     }
                 }
+                s.next = h.next.max(h.items.iter().map(|e| e.id + 1).max().unwrap_or(1)).max(1);
+                s.items = h.items;
             }
-            s.next = h.next.max(h.items.iter().map(|e| e.id + 1).max().unwrap_or(1)).max(1);
-            s.items = h.items;
+            Ok(None) => {}
+            Err(()) => s.locked_history = true,
         }
-        if let Some(f) = read_index::<SavedFile>(&dir.join("saved.dat"), write, &mut notes, |f| f.v) {
-            s.next_saved = f.next.max(f.items.iter().map(|e| e.id + 1).max().unwrap_or(1)).max(1);
-            s.next_folder = f.next_folder.max(f.folders.iter().map(|e| e.id + 1).max().unwrap_or(1)).max(1);
-            s.folders = f.folders;
-            s.saved = f.items;
+        match read_index::<SavedFile>(&dir.join("saved.dat"), write, &mut notes, |f| f.v) {
+            Ok(Some(f)) => {
+                s.next_saved = f.next.max(f.items.iter().map(|e| e.id + 1).max().unwrap_or(1)).max(1);
+                s.next_folder = f.next_folder.max(f.folders.iter().map(|e| e.id + 1).max().unwrap_or(1)).max(1);
+                s.folders = f.folders;
+                s.saved = f.items;
+            }
+            Ok(None) => {}
+            Err(()) => s.locked_saved = true,
         }
-        if write && notes.is_empty() {
+        // New ids start above every blob on disk: blobs of a file that was set aside (or lost) are never overwritten.
+        s.next_above_blobs();
+        if write && notes.is_empty() && !s.has_aside_files() {
             s.remove_orphans();
         }
         s.notes = notes;
         s
     }
 
+    fn next_above_blobs(&mut self) {
+        let Ok(rd) = std::fs::read_dir(self.blobs()) else { return };
+        for f in rd.flatten() {
+            let name = f.file_name().to_string_lossy().to_string();
+            let Some(kind) = name.chars().next() else { continue };
+            let digits: String = name[1..].chars().take_while(char::is_ascii_digit).collect();
+            let Ok(id) = digits.parse::<u64>() else { continue };
+            match kind {
+                'h' => self.next = self.next.max(id + 1),
+                's' => self.next_saved = self.next_saved.max(id + 1),
+                _ => {}
+            }
+        }
+    }
+
+    /// A damaged or newer index was set aside earlier: its blobs may still be wanted, so none is deleted.
+    fn has_aside_files(&self) -> bool {
+        std::fs::read_dir(&self.dir).is_ok_and(|rd| rd.flatten().any(|f| {
+            let n = f.file_name().to_string_lossy().to_string();
+            n.starts_with("history.dat.bad-") || n.starts_with("saved.dat.bad-")
+        }))
+    }
+
     fn put_index<T: Serialize>(&self, name: &str, value: &T) -> bool {
+        if (name == "history.dat" && self.locked_history) || (name == "saved.dat" && self.locked_saved) {
+            return false;
+        }
         let Ok(json) = serde_json::to_vec(value) else { return false };
         let Some(bytes) = crypt::protect(&json) else { return false };
         write_atomic(&self.dir.join(name), &bytes).is_ok()
@@ -314,64 +376,104 @@ impl Store {
         let hash = n.hash();
         if let Some(pos) = self.items.iter().position(|e| e.hash == hash && e.kind == n.kind) {
             let mut e = self.items.remove(pos);
+            let old_at = e.at;
             e.at = now;
             let id = e.id;
             self.items.insert(0, e);
-            self.save_history();
+            if !self.save_history() {
+                let mut e = self.items.remove(0);
+                e.at = old_at;
+                self.items.insert(pos, e);
+                return None;
+            }
             return Some(id);
         }
         let id = self.next;
         let r = Ref::Hist(id);
+        if self.locked_history {
+            return None;
+        }
         let mut e = Entry { id, kind: n.kind, at: now, hash, ..Default::default() };
+        let mut ok = true;
         match n.kind {
             Kind::Text => {
                 e.size = n.text.len() as u64;
                 e.text = truncate_chars(&n.text, TEXT_PREVIEW).to_string();
                 if e.text.len() < n.text.len() {
                     e.long = self.write_blob(&r.key("txt"), n.text.as_bytes());
-                    if !e.long {
-                        return None;
+                    ok = e.long;
+                }
+                if ok {
+                    if let Some(h) = &n.html {
+                        e.html = self.write_blob(&r.key("html"), h);
                     }
                 }
-                if let Some(h) = &n.html {
-                    e.html = self.write_blob(&r.key("html"), h);
-                }
             }
-            Kind::Image => {
-                let png = n.png.as_deref()?;
-                e.size = png.len() as u64;
-                (e.w, e.h) = (n.w, n.h);
-                if !self.write_blob(&r.key("png"), png) {
-                    return None;
+            Kind::Image => match n.png.as_deref() {
+                Some(png) => {
+                    e.size = png.len() as u64;
+                    (e.w, e.h) = (n.w, n.h);
+                    ok = self.write_blob(&r.key("png"), png);
                 }
-            }
+                None => ok = false,
+            },
             Kind::Files => e.files = n.files.clone(),
         }
-        if let Some(t) = &n.thumb {
-            e.thumb = self.write_blob(&r.key("thumb"), t);
+        if ok {
+            if let Some(t) = &n.thumb {
+                e.thumb = self.write_blob(&r.key("thumb"), t);
+            }
         }
-        self.next += 1;
+        if !ok {
+            self.remove_blobs(r);
+            return None;
+        }
         self.items.insert(0, e);
-        self.cleanup(now, max_items, max_age_days);
-        self.save_history();
+        self.next += 1;
+        let gone = self.would_remove(now, max_items, max_age_days);
+        let before: Vec<Entry> = if gone.is_empty() { Vec::new() } else { self.items[1..].to_vec() };
+        self.items.retain(|e| !gone.contains(&e.id));
+        if !self.save_history() {
+            if gone.is_empty() {
+                self.items.remove(0);
+            } else {
+                self.items = before;
+            }
+            self.next -= 1;
+            self.remove_blobs(r);
+            return None;
+        }
+        // The index without them is on disk: only now may their blobs go.
+        for g in &gone {
+            self.remove_blobs(Ref::Hist(*g));
+        }
         Some(id)
     }
 
     /// Moves a history item to the top (it was copied back).
-    pub fn touch(&mut self, id: u64, now: i64) {
-        if let Some(pos) = self.items.iter().position(|e| e.id == id) {
-            let mut e = self.items.remove(pos);
-            e.at = now;
-            self.items.insert(0, e);
-            self.save_history();
+    pub fn touch(&mut self, id: u64, now: i64) -> bool {
+        let Some(pos) = self.items.iter().position(|e| e.id == id) else { return false };
+        let mut e = self.items.remove(pos);
+        let old_at = e.at;
+        e.at = now;
+        self.items.insert(0, e);
+        if !self.save_history() {
+            let mut e = self.items.remove(0);
+            e.at = old_at;
+            self.items.insert(pos, e);
+            return false;
         }
+        true
     }
 
     pub fn delete_history(&mut self, id: u64) -> bool {
         let Some(pos) = self.items.iter().position(|e| e.id == id) else { return false };
-        self.items.remove(pos);
+        let e = self.items.remove(pos);
+        if !self.save_history() {
+            self.items.insert(pos, e);
+            return false;
+        }
         self.remove_blobs(Ref::Hist(id));
-        self.save_history();
         true
     }
 
@@ -397,27 +499,35 @@ impl Store {
         gone
     }
 
-    /// Removes what the limits no longer allow. Saved items are never touched. Returns the removed ids.
+    /// Removes what the limits no longer allow. Saved items are never touched. Returns the removed ids (none when the
+    /// index could not be written: then nothing was removed).
     pub fn cleanup(&mut self, now: i64, max_items: usize, max_age_days: u32) -> Vec<u64> {
         let gone = self.would_remove(now, max_items, max_age_days);
         if gone.is_empty() {
             return gone;
         }
+        let before = self.items.clone();
         self.items.retain(|e| !gone.contains(&e.id));
+        if !self.save_history() {
+            self.items = before;
+            return Vec::new();
+        }
         for id in &gone {
             self.remove_blobs(Ref::Hist(*id));
         }
-        self.save_history();
         gone
     }
 
-    pub fn clear_history(&mut self) {
-        let ids: Vec<u64> = self.items.iter().map(|e| e.id).collect();
-        self.items.clear();
-        for id in ids {
-            self.remove_blobs(Ref::Hist(id));
+    pub fn clear_history(&mut self) -> bool {
+        let before = std::mem::take(&mut self.items);
+        if !self.save_history() {
+            self.items = before;
+            return false;
         }
-        self.save_history();
+        for e in &before {
+            self.remove_blobs(Ref::Hist(e.id));
+        }
+        true
     }
 
     /// Disk used by the blobs and the two index files, in bytes.
@@ -449,37 +559,54 @@ impl Store {
 
     // ───────────── saved items and folders ─────────────
 
-    pub fn folder_new(&mut self, name: &str) -> u64 {
+    pub fn folder_new(&mut self, name: &str) -> Option<u64> {
         let id = self.next_folder;
         self.next_folder += 1;
         self.folders.push(Folder { id, name: clean_name(name) });
-        self.save_saved();
-        id
+        if !self.save_saved() {
+            self.folders.pop();
+            self.next_folder -= 1;
+            return None;
+        }
+        Some(id)
     }
 
     pub fn folder_rename(&mut self, id: u64, name: &str) -> bool {
         let Some(f) = self.folders.iter_mut().find(|f| f.id == id) else { return false };
-        f.name = clean_name(name);
-        self.save_saved();
+        let old = std::mem::replace(&mut f.name, clean_name(name));
+        if !self.save_saved() {
+            if let Some(f) = self.folders.iter_mut().find(|f| f.id == id) {
+                f.name = old;
+            }
+            return false;
+        }
         true
     }
 
-    /// Deletes a folder and everything in it. Returns how many items went.
+    /// Deletes a folder and everything in it. Returns how many items went (`None`: no such folder, or the index could
+    /// not be written and nothing changed).
     pub fn folder_delete(&mut self, id: u64) -> Option<usize> {
         let pos = self.folders.iter().position(|f| f.id == id)?;
+        let (folders, saved) = (self.folders.clone(), self.saved.clone());
         self.folders.remove(pos);
         let gone: Vec<u64> = self.saved.iter().filter(|e| e.folder == id).map(|e| e.id).collect();
         self.saved.retain(|e| e.folder != id);
+        if !self.save_saved() {
+            (self.folders, self.saved) = (folders, saved);
+            return None;
+        }
         for sid in &gone {
             self.remove_blobs(Ref::Saved(*sid));
         }
-        self.save_saved();
         Some(gone.len())
     }
 
     /// Copies a history item (with its own copy of the blobs) into a folder. The original stays in the history.
     pub fn save_item(&mut self, hist_id: u64, folder: u64, name: &str) -> Option<u64> {
         if !self.folders.iter().any(|f| f.id == folder) {
+            return None;
+        }
+        if self.locked_saved {
             return None;
         }
         let src = self.items.iter().find(|e| e.id == hist_id)?.clone();
@@ -494,14 +621,24 @@ impl Store {
         }
         self.next_saved += 1;
         self.saved.insert(0, Entry { id, folder, name: clean_name(name), ..src });
-        self.save_saved();
+        if !self.save_saved() {
+            self.saved.remove(0);
+            self.next_saved -= 1;
+            self.remove_blobs(to);
+            return None;
+        }
         Some(id)
     }
 
     pub fn saved_rename(&mut self, id: u64, name: &str) -> bool {
         let Some(e) = self.saved.iter_mut().find(|e| e.id == id) else { return false };
-        e.name = clean_name(name);
-        self.save_saved();
+        let old = std::mem::replace(&mut e.name, clean_name(name));
+        if !self.save_saved() {
+            if let Some(e) = self.saved.iter_mut().find(|e| e.id == id) {
+                e.name = old;
+            }
+            return false;
+        }
         true
     }
 
@@ -510,16 +647,24 @@ impl Store {
             return false;
         }
         let Some(e) = self.saved.iter_mut().find(|e| e.id == id) else { return false };
-        e.folder = folder;
-        self.save_saved();
+        let old = std::mem::replace(&mut e.folder, folder);
+        if !self.save_saved() {
+            if let Some(e) = self.saved.iter_mut().find(|e| e.id == id) {
+                e.folder = old;
+            }
+            return false;
+        }
         true
     }
 
     pub fn saved_delete(&mut self, id: u64) -> bool {
         let Some(pos) = self.saved.iter().position(|e| e.id == id) else { return false };
-        self.saved.remove(pos);
+        let e = self.saved.remove(pos);
+        if !self.save_saved() {
+            self.saved.insert(pos, e);
+            return false;
+        }
         self.remove_blobs(Ref::Saved(id));
-        self.save_saved();
         true
     }
 }
@@ -616,7 +761,7 @@ mod tests {
         for (i, days) in [40, 20, 5, 1].iter().enumerate() {
             s.add(now - days * DAY, text(&format!("t{i}")), 200, 0).unwrap();
         }
-        let fid = s.folder_new("General");
+        let fid = s.folder_new("General").unwrap();
         let old = s.items.iter().find(|e| e.text == "t0").unwrap().id;
         let sid = s.save_item(old, fid, "keep me").unwrap();
         assert_eq!(s.would_remove(now, 200, 30).len(), 1);
@@ -677,7 +822,7 @@ mod tests {
         let dir = tmp("own");
         let mut s = Store::empty(&dir);
         let id = s.add(1, image(9, 50), 200, 0).unwrap();
-        let f = s.folder_new("F");
+        let f = s.folder_new("F").unwrap();
         let sid = s.save_item(id, f, "pic").unwrap();
         s.delete_history(id);
         assert_eq!(s.payload(Ref::Saved(sid)).unwrap().png.unwrap(), vec![9; 50]);
@@ -787,5 +932,80 @@ mod tests {
         assert_eq!(Ref::parse("x1"), None);
         assert_eq!(Ref::parse("h"), None);
         assert_eq!(truncate_chars("ааа", 5), "аа");
+    }
+
+    #[test]
+    fn an_unreadable_index_is_not_an_empty_one() {
+        let dir = tmp("unreadable");
+        let mut s = Store::empty(&dir);
+        s.add(1, text(&"x".repeat(TEXT_PREVIEW + 1)), 200, 0).unwrap();
+        s.folder_new("F").unwrap();
+        let hid = s.items[0].id;
+        s.save_item(hid, 1, "keep").unwrap();
+        // Any read error that is not "not found" (here: the path is a folder) must not look like "no file".
+        std::fs::remove_file(dir.join("history.dat")).unwrap();
+        std::fs::create_dir(dir.join("history.dat")).unwrap();
+        let mut l = Store::load(&dir, true);
+        assert!(matches!(l.notes.as_slice(), [LoadNote::Unreadable(n)] if n == "history.dat"));
+        assert!(dir.join("blobs").join("h1.txt").exists() && dir.join("blobs").join("s1.txt").exists(), "no orphan removal");
+        assert_eq!(l.saved.len(), 1, "the other index is still usable");
+        // Nothing may be written to the unreadable index: the change fails and is rolled back.
+        assert!(l.add(2, text("new"), 200, 0).is_none());
+        assert!(l.items.is_empty());
+        assert!(dir.join("history.dat").is_dir());
+        assert!(l.saved_rename(1, "renamed"), "the readable index still works");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn after_a_set_aside_nothing_is_deleted_and_ids_start_above_the_blobs() {
+        let dir = tmp("aside");
+        let mut s = Store::empty(&dir);
+        for i in 0..3 {
+            s.add(i, text(&format!("{i}{}", "z".repeat(TEXT_PREVIEW))), 200, 0).unwrap();
+        }
+        std::fs::write(dir.join("history.dat"), b"garbage").unwrap();
+        let _ = Store::load(&dir, true); // sets it aside
+        let mut next = Store::load(&dir, true); // the next start has no notes
+        assert!(next.notes.is_empty());
+        for n in ["h1.txt", "h2.txt", "h3.txt"] {
+            assert!(dir.join("blobs").join(n).exists(), "{n} must stay for the aside file");
+        }
+        let id = next.add(9, text(&format!("fresh{}", "q".repeat(TEXT_PREVIEW))), 200, 0).unwrap();
+        assert!(id > 3, "a new item must not overwrite old blobs, got id {id}");
+        assert!(std::fs::read(dir.join("blobs").join("h1.txt")).is_ok());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_failed_save_rolls_everything_back() {
+        let dir = tmp("failsave");
+        let mut s = Store::empty(&dir);
+        let id = s.add(1, image(1, 10), 200, 0).unwrap();
+        let f = s.folder_new("A").unwrap();
+        let sid = s.save_item(id, f, "n").unwrap();
+        // Make every index write fail: a folder sits where the rename must land.
+        for n in ["history.dat", "saved.dat"] {
+            let _ = std::fs::remove_file(dir.join(n));
+            std::fs::create_dir(dir.join(n)).unwrap();
+        }
+        assert!(s.add(2, image(2, 10), 200, 0).is_none());
+        assert_eq!(s.items.len(), 1);
+        assert!(!dir.join("blobs").join("h2.png").exists(), "no blob left behind");
+        assert!(!s.delete_history(id));
+        assert_eq!(s.items.len(), 1);
+        assert!(dir.join("blobs").join("h1.png").exists(), "blobs go only after the index was written");
+        assert!(!s.saved_rename(sid, "other") && s.saved[0].name == "n");
+        assert!(!s.saved_move(sid, f) && s.saved[0].folder == f);
+        assert!(s.folder_new("B").is_none() && s.folders.len() == 1);
+        assert!(!s.folder_rename(f, "Z") && s.folders[0].name == "A");
+        assert!(s.folder_delete(f).is_none() && s.folders.len() == 1 && s.saved.len() == 1);
+        assert!(dir.join("blobs").join("s1.png").exists());
+        assert!(!s.saved_delete(sid) && s.saved.len() == 1);
+        assert!(s.save_item(id, f, "again").is_none() && s.saved.len() == 1);
+        assert!(!dir.join("blobs").join("s2.png").exists());
+        assert!(!s.clear_history() && s.items.len() == 1);
+        assert!(s.cleanup(1, 10, 0).is_empty() && s.items.len() == 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

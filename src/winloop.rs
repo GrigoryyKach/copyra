@@ -44,6 +44,8 @@ static MAIN_HWND: AtomicIsize = AtomicIsize::new(0);
 static MODE: Mutex<Mode> = Mutex::new(Mode::None);
 /// Alternates between 1 and 2: a new shortcut is registered before the old one is let go.
 static NEXT_ID: AtomicU32 = AtomicU32::new(1);
+/// The shortcut that is bound now.
+static CURRENT: Mutex<Option<Hotkey>> = Mutex::new(None);
 static REBIND: Mutex<Option<(Hotkey, Sender<Result<(), String>>)>> = Mutex::new(None);
 
 fn wide(s: &str) -> Vec<u16> {
@@ -68,6 +70,17 @@ fn bind(hwnd: HWND, h: &Hotkey) -> Result<Mode, String> {
         return crate::hook::start().map(|_| Mode::Hook).map_err(|_| "taken".to_string());
     }
     Err("taken".into())
+}
+
+/// Choosing the shortcut that is already held changes nothing (and must not fail with our own 1409).
+fn is_same(current: &Option<Hotkey>, held: Mode, new: &Hotkey) -> bool {
+    held != Mode::None && current.as_ref() == Some(new)
+}
+
+/// After the new shortcut was bound: should the old hold be let go? Not when both are the one hook (there is a single
+/// hook, letting the old go would stop the new), and not when there was nothing.
+fn release_old(old: Mode, new: Mode) -> bool {
+    !matches!((old, new), (Mode::None, _) | (Mode::Hook, Mode::Hook))
 }
 
 fn release(hwnd: HWND, m: Mode) {
@@ -131,10 +144,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_REBIND => {
             if let Some((h, reply)) = REBIND.lock().ok().and_then(|mut g| g.take()) {
                 let old = *MODE.lock().unwrap_or_else(|e| e.into_inner());
-                let r = bind(hwnd, &h);
-                if let Ok(new) = r {
-                    release(hwnd, old);
+                let same = is_same(&CURRENT.lock().unwrap_or_else(|e| e.into_inner()), old, &h);
+                let r = if same { Ok(old) } else { bind(hwnd, &h) };
+                if let (Ok(new), false) = (&r, same) {
+                    let new = *new;
+                    if release_old(old, new) {
+                        release(hwnd, old);
+                    }
                     *MODE.lock().unwrap_or_else(|e| e.into_inner()) = new;
+                    *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = Some(h.clone());
                 }
                 let _ = reply.send(r.map(|_| ()));
             }
@@ -175,6 +193,7 @@ pub fn run(hotkey: Option<Hotkey>, watch: bool, setup: impl FnOnce(Result<crate:
         };
         if let Ok(m) = result {
             *MODE.lock().unwrap_or_else(|e| e.into_inner()) = m;
+            *CURRENT.lock().unwrap_or_else(|e| e.into_inner()) = hotkey.clone();
         }
         if watch {
             AddClipboardFormatListener(hwnd);
@@ -245,4 +264,30 @@ pub fn mode() -> Mode {
 #[allow(dead_code)]
 pub fn hwnd() -> isize {
     MAIN_HWND.load(Ordering::Relaxed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_hook_is_not_let_go_when_the_new_shortcut_is_the_hook_too() {
+        assert!(!release_old(Mode::Hook, Mode::Hook), "Win+V again while the hook runs");
+        assert!(!release_old(Mode::None, Mode::Hook));
+        assert!(!release_old(Mode::None, Mode::Registered(1)));
+        assert!(release_old(Mode::Hook, Mode::Registered(1)));
+        assert!(release_old(Mode::Registered(1), Mode::Hook));
+        assert!(release_old(Mode::Registered(1), Mode::Registered(2)));
+    }
+
+    #[test]
+    fn choosing_the_held_shortcut_again_is_not_a_conflict() {
+        let a = Hotkey::parse("Ctrl+Alt+K").unwrap();
+        let b = Hotkey::parse("Ctrl+Alt+L").unwrap();
+        assert!(is_same(&Some(a.clone()), Mode::Registered(1), &a));
+        assert!(is_same(&Some(Hotkey::default()), Mode::Hook, &Hotkey::default()));
+        assert!(!is_same(&Some(a.clone()), Mode::Registered(1), &b));
+        assert!(!is_same(&Some(a.clone()), Mode::None, &a), "nothing is held (it failed at start): try again");
+        assert!(!is_same(&None, Mode::None, &a));
+    }
 }

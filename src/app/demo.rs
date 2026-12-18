@@ -52,9 +52,9 @@ pub fn fill(store: &mut Store, lang: Lang, now: i64) {
     for (ago, item) in history {
         store.add(now - ago * min, item, 1000, 0);
     }
-    let general = store.folder_new(crate::strings::TABLE.get(lang).folder_default);
-    let work = store.folder_new(t("Work", "Работа", "Робота"));
-    let personal = store.folder_new(t("Personal", "Личное", "Особисте"));
+    let Some(general) = store.folder_new(crate::strings::TABLE.get(lang).folder_default) else { return };
+    let Some(work) = store.folder_new(t("Work", "Работа", "Робота")) else { return };
+    let Some(personal) = store.folder_new(t("Personal", "Личное", "Особисте")) else { return };
     let pick = |store: &Store, needle: &str| store.items.iter().find(|e| e.text.contains(needle) || e.files.iter().any(|f| f.contains(needle))).map(|e| e.id);
     for (needle, folder, name) in [
         ("221B", general, t("Office address", "Адрес офиса", "Адреса офісу")),

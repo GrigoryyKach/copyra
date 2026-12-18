@@ -258,9 +258,9 @@ impl Daemon {
         .to_string()
     }
 
-    fn default_folder(&mut self) -> u64 {
+    fn default_folder(&mut self) -> Option<u64> {
         if let Some(f) = self.folders_first() {
-            return f;
+            return Some(f);
         }
         let name = strings::TABLE.get(self.lang).folder_default;
         self.store.folder_new(name)
@@ -324,8 +324,20 @@ fn err_json(code: &str) -> String {
     json!({"ok": false, "err": code}).to_string()
 }
 
+/// `failed`: the item is gone, or the index could not be written (the change was rolled back).
 fn reply(ok: bool) -> String {
-    if ok { ok_json() } else { err_json("gone") }
+    if ok { ok_json() } else { err_json("failed") }
+}
+
+/// A request that arrives while the data is still loading waits for it (a few seconds at most).
+fn wait_ready() -> bool {
+    for _ in 0..100 {
+        if STATE.get().is_some() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
 }
 
 /// One request line in, one reply line out.
@@ -333,6 +345,9 @@ pub fn handle(msg: &str) -> String {
     let (cmd, rest) = msg.split_once(' ').map(|(a, b)| (a, b.trim())).unwrap_or((msg, ""));
     let mut parts = rest.splitn(3, ' ');
     let (a, b, c) = (parts.next().unwrap_or(""), parts.next().unwrap_or(""), parts.next().unwrap_or(""));
+    if cmd != "ping" && !wait_ready() {
+        return err_json("starting");
+    }
     match cmd {
         "ping" => "pong".into(),
         // Linux/Wayland: the `wl-paste --watch` child announces a copy (no data travels with it).
@@ -382,30 +397,27 @@ pub fn handle(msg: &str) -> String {
         "save" => {
             let (Ok(hid), Ok(folder)) = (a.parse::<u64>(), b.parse::<u64>()) else { return err_json("bad") };
             let r = with(|d| {
-                let folder = if folder == 0 { d.default_folder() } else { folder };
+                let folder = if folder == 0 { d.default_folder()? } else { folder };
                 d.store.save_item(hid, folder, c).map(|sid| (sid, folder))
             })
             .flatten();
             match r {
                 Some((sid, folder)) => json!({"ok": true, "id": sid, "folder": folder}).to_string(),
-                None => err_json("gone"),
+                None => err_json("failed"),
             }
         }
         "rename" => reply(a.parse().ok().and_then(|id| with(|d| d.store.saved_rename(id, &format!("{b} {c}")))).unwrap_or(false)),
         "move" => reply(a.parse().ok().zip(b.parse().ok()).and_then(|(id, f)| with(|d| d.store.saved_move(id, f))).unwrap_or(false)),
-        "folder_new" => match with(|d| d.store.folder_new(rest)) {
+        "folder_new" => match with(|d| d.store.folder_new(rest)).flatten() {
             Some(id) => json!({"ok": true, "id": id}).to_string(),
-            None => err_json("down"),
+            None => err_json("failed"),
         },
         "folder_rename" => reply(a.parse().ok().and_then(|id| with(|d| d.store.folder_rename(id, &format!("{b} {c}")))).unwrap_or(false)),
         "folder_delete" => match a.parse().ok().and_then(|id| with(|d| d.store.folder_delete(id))).flatten() {
             Some(n) => json!({"ok": true, "removed": n}).to_string(),
-            None => err_json("gone"),
+            None => err_json("failed"),
         },
-        "clear_history" => {
-            with(|d| d.store.clear_history());
-            ok_json()
-        }
+        "clear_history" => reply(with(|d| d.store.clear_history()).unwrap_or(false)),
         "pause" => {
             let until = if a == "inf" { PAUSE_FOREVER } else { now_ms() + a.parse::<i64>().unwrap_or(15).clamp(1, 24 * 60) * 60_000 };
             with(|d| {
@@ -497,6 +509,11 @@ fn rebind(h: &Hotkey) -> Result<(), String> {
 
 /// Runs the daemon until Exit. Returns at once when another daemon already runs for this data folder.
 pub fn run(dir: PathBuf) {
+    // The single-instance lock comes first: a second start must not touch (set aside, clean up) any file the first
+    // one is working on. Requests that arrive while the data loads wait in `handle` (see `wait_ready`).
+    if !ipc::serve("daemon", handle) {
+        return;
+    }
     let mut cfg = Config::load_from(&dir);
     let test = config::is_test_instance();
     if test {
@@ -506,9 +523,6 @@ pub fn run(dir: PathBuf) {
     }
     let _ = config::create_private_dir(&dir);
     let store = Store::load(&dir, true);
-    if !ipc::serve("daemon", handle) {
-        return;
-    }
     let lang = i18n::resolve(cfg.language.as_deref());
     if cfg.language.is_none() {
         cfg.language = Some(lang.code().to_string());
@@ -520,6 +534,7 @@ pub fn run(dir: PathBuf) {
         notices.push(match n {
             LoadNote::Corrupt(name) => t.notice_corrupt.replace("{name}", name),
             LoadNote::Newer(name) => t.notice_newer.replace("{name}", name),
+            LoadNote::Unreadable(name) => t.notice_unreadable.replace("{name}", name),
         });
     }
     if let Some(n) = &cfg.notice {
@@ -596,11 +611,11 @@ mod tests {
         let f2: serde_json::Value = serde_json::from_str(&handle("folder_new Work stuff")).unwrap();
         let f2 = f2["id"].as_u64().unwrap();
         assert_eq!(handle(&format!("move {sid} {f2}")), ok_json());
-        assert_eq!(handle(&format!("move {sid} 999")), err_json("gone"));
+        assert_eq!(handle(&format!("move {sid} 999")), err_json("failed"));
         with(|d| assert_eq!((d.store.saved[0].name.as_str(), d.store.saved[0].folder, d.store.folders[1].name.as_str()), ("Better name", f2, "Work stuff")));
         // Delete from the history leaves the saved copy alone.
         assert_eq!(handle(&format!("delete h{a}")), ok_json());
-        assert_eq!(handle(&format!("delete h{a}")), err_json("gone"));
+        assert_eq!(handle(&format!("delete h{a}")), err_json("failed"));
         with(|d| assert_eq!(d.store.saved.len(), 1));
         let gone: serde_json::Value = serde_json::from_str(&handle(&format!("folder_delete {f2}"))).unwrap();
         assert_eq!(gone["removed"], 1);

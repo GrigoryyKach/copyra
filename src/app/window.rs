@@ -299,7 +299,11 @@ impl Window {
         if self.demo {
             return;
         }
-        self.store = Store::load(&self.dir, false);
+        let fresh = Store::load(&self.dir, false);
+        // A file that cannot be read right now (locked) must not empty the list the window already shows.
+        if !fresh.notes.iter().any(|n| matches!(n, store::LoadNote::Unreadable(_))) {
+            self.store = fresh;
+        }
         self.cfg = Config::load_from(&self.dir);
         self.rebuild_rows();
         self.rebuild_vis();
@@ -392,8 +396,10 @@ impl Window {
                     self.error = Some((t.err_daemon.to_string(), Instant::now()));
                 }
                 self.reload();
-                if v.get("err").and_then(|e| e.as_str()) == Some("gone") {
-                    self.error = Some((t.err_gone.to_string(), Instant::now()));
+                match v.get("err").and_then(|e| e.as_str()) {
+                    Some("gone") => self.error = Some((t.err_gone.to_string(), Instant::now())),
+                    Some("failed") => self.error = Some((t.err_save.to_string(), Instant::now())),
+                    _ => {}
                 }
                 self.refresh_state();
             }
@@ -1666,9 +1672,11 @@ mod tests {
 
     fn window() -> (Window, egui::Context) {
         let dir = std::env::temp_dir().join(format!("copyra-window-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::create_dir_all(&dir);
         let ctx = egui::Context::default();
         theme::install(&ctx, theme::ThemeMode::Dark);
-        let mut w = Window::build(Config::default(), Lang::En, dir, Store::empty(&std::env::temp_dir()), None, true);
+        let mut w = Window::build(Config::default(), Lang::En, dir.clone(), Store::empty(&dir), None, true);
         w.first_run = false;
         (w, ctx)
     }
