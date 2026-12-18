@@ -41,7 +41,7 @@ One executable, two kinds of process. The **daemon** (`--background`) owns the t
 
 ## Linux
 
-X11: the shortcut is an `XGrabKey`, the watcher uses XFixes selection events. Wayland: a program cannot grab keys, so bind a system shortcut to `copyra --show`; the watcher is a `wl-paste --watch` child that only tells the daemon that something changed (install `wl-clipboard`). **The Linux side and Wayland were not run on a real machine** (the build is checked by CI); pure parts are covered by tests.
+X11: the shortcut is an `XGrabKey`, the watcher uses XFixes selection events. Wayland: a program cannot grab keys, so bind a system shortcut to `copyra --show`; the watcher is a `wl-paste --watch` child that only tells the daemon that something changed (install `wl-clipboard`).
 
 ## Build
 

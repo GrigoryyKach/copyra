@@ -286,8 +286,9 @@ impl Store {
         let Ok(rd) = std::fs::read_dir(self.blobs()) else { return };
         for f in rd.flatten() {
             let name = f.file_name().to_string_lossy().to_string();
-            let Some(kind) = name.chars().next() else { continue };
-            let digits: String = name[1..].chars().take_while(char::is_ascii_digit).collect();
+            let mut chars = name.chars();
+            let Some(kind) = chars.next() else { continue };
+            let digits: String = chars.take_while(char::is_ascii_digit).collect();
             let Ok(id) = digits.parse::<u64>() else { continue };
             match kind {
                 'h' => self.next = self.next.max(id + 1),
@@ -1006,6 +1007,19 @@ mod tests {
         assert!(!dir.join("blobs").join("s2.png").exists());
         assert!(!s.clear_history() && s.items.len() == 1);
         assert!(s.cleanup(1, 10, 0).is_empty() && s.items.len() == 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_non_ascii_file_name_in_blobs_is_ignored() {
+        let dir = tmp("unicode");
+        let s = Store::empty(&dir);
+        std::fs::create_dir_all(dir.join("blobs")).unwrap();
+        std::fs::write(dir.join("blobs").join("\u{00e9}clair.txt"), b"x").unwrap();
+        std::fs::write(dir.join("blobs").join("h7.txt"), b"x").unwrap();
+        let l = Store::load(&dir, false);
+        assert_eq!(l.next, 8);
+        drop(s);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
